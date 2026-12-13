@@ -19,7 +19,7 @@
     "beam_size": 5,
     "vad": "auto",
     "recheck": true,
-    "diarize": true,
+    "diarize": false,
     "correct": false,
     "semantic": false,
     "scenes": true,

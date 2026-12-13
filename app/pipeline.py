@@ -1107,16 +1107,19 @@ def _run(pid: str) -> None:
             if bool(settings.get("asr", {}).get("diarize", True)) and wav is not None \
                     and not layout.get("moss_external"):
                 if not diarize.ready():
-                    diarize.download(lambda f, m: (_check_cancel(pid), _progress(
-                        pid, 0.62 + f * 0.02, "下载说话人模型", m))[-1])
-                _check_cancel(pid)
-                _progress(pid, 0.645, "说话人分离")
-                turns = diarize.diarize(wav)
-                if turns:
-                    layout["speaker_turns"] = turns
-                    layout["speaker_names"] = diarize.name_map(turns)
-                    store.update_project(pid, layout=layout)
-                    _progress(pid, 0.655, f"识别出 {len(set(t['speaker'] for t in turns))} 个说话人")
+                    # 不在任务流程里隐式下载模型：网络慢时会把整条流水线
+                    # 卡在 62%。让用户在设置/模型管理里显式下载。
+                    _progress(pid, 0.63, "跳过说话人分离",
+                              "说话人模型未下载；可在模型管理中下载后重试")
+                else:
+                    _check_cancel(pid)
+                    _progress(pid, 0.645, "说话人分离")
+                    turns = diarize.diarize(wav)
+                    if turns:
+                        layout["speaker_turns"] = turns
+                        layout["speaker_names"] = diarize.name_map(turns)
+                        store.update_project(pid, layout=layout)
+                        _progress(pid, 0.655, f"识别出 {len(set(t['speaker'] for t in turns))} 个说话人")
         except CancelledError:
             raise
         except Exception:
@@ -2305,6 +2308,5 @@ def export_xlsx(pid: str, path: Optional[Path] = None) -> Path:
     ws.freeze_panes = "A2"
     wb.save(path)
     return path
-
 
 

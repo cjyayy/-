@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 APP_NAME = "字幕工坊"
-APP_VERSION = "1.27.4"
+APP_VERSION = "1.27.5"
 
 
 # ---------------------------------------------------------------- 路径
@@ -70,7 +70,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "correct": False,
         "recheck": True,
         "semantic": False,
-        "diarize": True,
+        # 说话人模型约 43 MB；默认不自动下载，避免首次任务卡在模型下载。
+        # 用户可在设置里开启后，从模型管理显式下载。
+        "diarize": False,
         "scenes": True,
     },
     "translate": {
@@ -614,7 +616,6 @@ def safe_filename(name: str, ext: str = "") -> str:
     if ext and not base.lower().endswith(ext.lower()):
         base += ext
     return base
-
 
 
 
