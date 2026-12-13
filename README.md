@@ -805,14 +805,9 @@ Windows 版本
 如果字幕工坊帮你省了时间，欢迎请作者喝杯咖啡。  
 打赏完全自愿，不影响软件功能、更新和开源许可。
 
-<div align="center">
-
-<img src="docs/donate.png" width="300" alt="微信赞赏码">
-
-</div>
-
-> 图片中的昵称已打码，仅保留收款二维码。  
-> 扫码前请确认收款方信息；打赏前请量力而行。
+| 微信 | 支付宝 |
+|:---:|:---:|
+| <img src="docs/donate.png" width="260" alt="微信赞赏码"> | <img src="docs/alipay.jpg" width="260" alt="支付宝赞赏码"> |
 
 更多说明见 [`SUPPORT.md`](SUPPORT.md)。
 
