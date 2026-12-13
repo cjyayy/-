@@ -408,7 +408,16 @@ class Segmenter:
                     and not _ends_with(str(prev["source"]), STRONG_END)
                     and (too_short or disp_len(str(prev["source"])) < self.max_chars * 0.65)
                 )
-                should_merge = (same_seg and too_short and gap < 400) or cross_latin
+                # 同一条 ASR 段里，英文也尽量保留完整句子；只要两行装得下
+                # 且停顿很短，就合并，不要按 DP 的视觉目标切成两小条。
+                latin_join = (
+                    self.latin
+                    and same_seg
+                    and gap < 350
+                    and merged_width <= self.max_chars
+                    and not _ends_with(str(prev["source"]), STRONG_END)
+                )
+                should_merge = (same_seg and too_short and gap < 400) or cross_latin or latin_join
                 if should_merge and merged_width <= self.max_chars and \
                         (c["end_ms"] - prev["start_ms"]) <= self.max_dur * 1000 * 1.2:
                     prev["source"] = join_words([str(prev["source"]), str(c["source"])])
