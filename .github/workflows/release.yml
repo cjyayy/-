@@ -48,6 +48,16 @@ jobs:
         run: |
           python -m compileall -q app main.py
 
+      - name: Prepare ffmpeg
+        shell: pwsh
+        run: |
+          $ff = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if (-not (Test-Path $ff)) { throw "imageio-ffmpeg did not provide ffmpeg" }
+          $dest = "$env:GITHUB_WORKSPACE\..\_build\pylibs\imageio_ffmpeg\binaries"
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          Copy-Item $ff $dest -Force
+          Write-Host "ffmpeg: $ff"
+
       - name: Download bundled Whisper tiny model
         shell: pwsh
         run: |

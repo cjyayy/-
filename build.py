@@ -41,8 +41,15 @@ def ensure_ffmpeg() -> Path:
     # CI / pip 安装时，ffmpeg 在 site-packages/imageio_ffmpeg 下，不在 _build/pylibs。
     try:
         import imageio_ffmpeg  # type: ignore
-        src = Path(imageio_ffmpeg.__file__).resolve().parent / "binaries"
-        if src.exists():
+        candidates2 = []
+        try:
+            candidates2.append(Path(imageio_ffmpeg.get_ffmpeg_exe()).parent)
+        except Exception:
+            pass
+        candidates2.append(Path(imageio_ffmpeg.__file__).resolve().parent / "binaries")
+        for src in candidates2:
+            if not src.exists():
+                continue
             exe = sorted(src.glob("ffmpeg*.exe"))
             if exe:
                 binaries.mkdir(parents=True, exist_ok=True)
