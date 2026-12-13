@@ -17,7 +17,7 @@ projects/
 *.db
 *.db-shm
 *.db-wal
-settings.json
+/data/settings.json
 cookies.txt
 *.cookies
 *.cookie

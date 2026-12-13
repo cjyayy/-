@@ -1,0 +1,66 @@
+{
+  "app": {
+    "open_browser": true,
+    "port": 0,
+    "host": "127.0.0.1",
+    "max_parallel": 2,
+    "staged": true,
+    "tray": true,
+    "team_mode": false,
+    "single_user": true,
+    "update_url": "",
+    "auto_check_update": false
+  },
+  "asr": {
+    "engine": "whisper",
+    "auto_mode": "speed",
+    "device": "auto",
+    "compute_type": "auto",
+    "beam_size": 5,
+    "vad": "auto",
+    "recheck": true,
+    "diarize": true,
+    "correct": false,
+    "semantic": false,
+    "scenes": true,
+    "model": "tiny"
+  },
+  "translate": {
+    "provider": "mymemory",
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "",
+    "model": "deepseek-chat",
+    "temperature": 0.2,
+    "prompt": "",
+    "skill": "",
+    "concurrency": 2,
+    "batch": 8,
+    "backcheck": "auto",
+    "polish": false,
+    "external_python": "",
+    "external_runner": "",
+    "external_model": ""
+  },
+  "live": {
+    "asr": {
+      "engine": "whisper",
+      "model": "tiny",
+      "device": "auto",
+      "compute_type": "auto",
+      "segment_secs": 3,
+      "prompt": "",
+      "skill": ""
+    },
+    "translate": {
+      "provider": "auto",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key": "",
+      "model": "deepseek-chat",
+      "prompt": "",
+      "skill": "",
+      "external_python": "",
+      "external_runner": "",
+      "external_model": ""
+    }
+  }
+}
