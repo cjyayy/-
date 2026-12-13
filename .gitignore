@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime user data (never commit)
+data/
+models/
+runtime/
+downloads/
+projects/
+*.db
+*.db-shm
+*.db-wal
+settings.json
+cookies.txt
+*.cookies
+*.cookie
+
+# Build output
+build/
+dist/
+_build/
+*.spec
+*.log
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.cer
+*.crt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+
+# Release archives
+*.zip
+*.7z
+*.rar
+*.exe
+*.msi

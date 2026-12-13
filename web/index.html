@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>字幕工坊</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%232f6bff'/><text x='50' y='68' font-size='54' text-anchor='middle' fill='white'>字</text></svg>" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand" id="brandHome" title="回到全部项目">
+        <div class="brand-mark">字</div>
+        <div>
+          <div class="brand-title">字幕工坊</div>
+          <div class="brand-sub">视频字幕 · 自动翻译</div>
+        </div>
+      </div>
+      <div class="side-actions">
+        <button class="btn primary block" id="btnNew">＋ 新建项目</button>
+        <button class="btn ghost block" id="btnHome" style="margin-top:6px">⌂ 全部项目</button>
+      </div>
+      <div class="side-label">项目</div>
+      <div class="side-list" id="sideList"></div>
+      <div class="side-foot" style="padding:10px 14px 16px;border-top:1px solid var(--line);display:grid;gap:6px">
+        <button class="side-user" id="btnProfile" title="个人资料：昵称 / 头像">
+          <span class="side-avatar" id="sideAvatar">字</span>
+          <span class="side-user-name" id="sideName">未登录</span>
+        </button>
+        <button class="btn ghost block" id="btnLive" style="display:none">🎧 实时字幕</button>
+        <button class="btn ghost block" id="btnDownload">⬇ 在线视频</button>
+        <button class="btn ghost block" id="btnAssistant" style="display:none">🤖 AI 助手</button>
+        <button class="btn ghost block" id="btnHelp">? 使用说明</button>
+        <button class="btn ghost block" id="btnSettings">⚙ 设置</button>
+        <button class="btn ghost block" id="btnQuitSide">⏻ 退出</button>
+      </div>
+    </aside>
+    <main class="main" id="main"></main>
+  </div>
+  <div id="modalRoot"></div>
+  <div id="aiPanel" class="ai-panel hidden"></div>
+  <datalist id="fontNames"></datalist>
+  <div class="toast" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

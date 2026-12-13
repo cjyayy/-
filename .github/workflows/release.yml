@@ -1,0 +1,122 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 1.27.3"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $ver = "${{ github.event.inputs.version }}"
+          if (-not $ver) { $ver = $env:GITHUB_REF_NAME -replace '^v', '' }
+          if (-not $ver) { $ver = "dev" }
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RELEASE_TAG=v$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Compile check
+        shell: pwsh
+        run: |
+          python -m compileall -q app main.py
+
+      - name: Download bundled Whisper tiny model
+        shell: pwsh
+        run: |
+          python -c "from app.asr import download_model; download_model('tiny')"
+
+      - name: Build application
+        shell: pwsh
+        run: |
+          python build.py
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+
+      - name: Compile installer
+        shell: pwsh
+        run: |
+          $ver = $env:RELEASE_VERSION
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          & $iscc "/DMyAppVersion=$ver" "installer\SubStudio.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: Build portable package
+        shell: pwsh
+        run: |
+          $ver = $env:RELEASE_VERSION
+
+          $portable = "release/SubStudio-portable"
+          New-Item -ItemType Directory -Force $portable | Out-Null
+          Copy-Item "dist/SubStudio/*" $portable -Recurse -Force
+          New-Item -ItemType Directory -Force "$portable/data/models" | Out-Null
+          Copy-Item "data/models/fw-tiny" "$portable/data/models/fw-tiny" -Recurse -Force
+          Copy-Item "installer/settings.json" "$portable/data/settings.json" -Force
+          Copy-Item "packaging/启动字幕工坊.bat" "$portable/启动字幕工坊.bat" -Force
+          Copy-Item "README.md" "$portable/README.md" -Force
+          Copy-Item "LICENSE" "$portable/LICENSE" -Force
+          Copy-Item "THIRD_PARTY_NOTICES.md" "$portable/THIRD_PARTY_NOTICES.md" -Force
+
+          Compress-Archive -Path "$portable/*" -DestinationPath "release/SubStudio-$ver-portable.zip" -Force
+          Remove-Item $portable -Recurse -Force
+
+      - name: Build source archive
+        shell: pwsh
+        run: |
+          $ver = $env:RELEASE_VERSION
+          git archive --format=zip --prefix=SubStudio/ -o "release/SubStudio-$ver-src.zip" HEAD
+
+      - name: Generate checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem "release" -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $lines | Set-Content "release/SHA256SUMS.txt" -Encoding ascii
+
+      - name: List release files
+        shell: pwsh
+        run: |
+          Get-ChildItem "release" -File | Select-Object Name,Length
+
+      - name: Upload GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: SubStudio ${{ env.RELEASE_VERSION }}
+          files: release/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
