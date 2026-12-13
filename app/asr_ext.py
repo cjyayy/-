@@ -99,16 +99,23 @@ def _download_tar(url: str, dest: Path,
     断点续传按字节续，换镜像也能接着下。
     """
     tmp = dest / "_dl.tar.bz2"
+    if tmp.exists() and tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
     sources = [url] + [m + url for m in _MIRRORS]
-    for attempt in range(24):
+    deadline = time.time() + 300
+    for attempt in range(10):
         src = sources[attempt % len(sources)]
         have = tmp.stat().st_size if tmp.exists() else 0
         headers = {"User-Agent": "Mozilla/5.0"}
         if have:
             headers["Range"] = f"bytes={have}-"
         try:
+            if time.time() > deadline:
+                raise TimeoutError("模型下载超时（5 分钟）")
+            if progress:
+                progress(0.05, "连接模型下载源")
             req = urllib.request.Request(src, headers=headers)
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=20) as r:
                 total = int(r.headers.get("Content-Length") or 0)
                 if have and getattr(r, "status", 200) == 206:
                     total += have
@@ -117,6 +124,8 @@ def _download_tar(url: str, dest: Path,
                     have, mode = 0, "wb"
                 with open(tmp, mode) as f:
                     while True:
+                        if time.time() > deadline:
+                            raise TimeoutError("模型下载超时（5 分钟）")
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break
@@ -132,13 +141,19 @@ def _download_tar(url: str, dest: Path,
             # 416：本地文件已经和远端一样大（上一次刚好下完），直接当完成
             if exc.code == 416 and tmp.exists() and tmp.stat().st_size > 0:
                 return tmp
-            if attempt >= 23:
+            if tmp.exists() and tmp.stat().st_size == 0:
+                tmp.unlink(missing_ok=True)
+            if attempt >= 9:
                 raise
             time.sleep(2 + min(10, attempt))
         except Exception as exc:
             if exc.__class__.__name__ == "CancelledError":
+                if tmp.exists() and tmp.stat().st_size == 0:
+                    tmp.unlink(missing_ok=True)
                 raise
-            if attempt >= 23:
+            if tmp.exists() and tmp.stat().st_size == 0:
+                tmp.unlink(missing_ok=True)
+            if attempt >= 9:
                 raise
             time.sleep(2 + min(10, attempt))
     raise RuntimeError("模型下载失败（网络不稳定），稍后重试或换网络环境")

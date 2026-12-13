@@ -1633,8 +1633,16 @@ def build_translator(cfg: Dict[str, object]) -> BaseTranslator:
 
 def max_chars_for(duration_ms: int, dst_lang: str, max_width: float = 18.0,
                   max_lines: int = 2) -> int:
-    """根据时长和阅读速度给出译文的长度上限（字符数）。"""
+    """根据时长和阅读速度给出译文的长度上限（字符数）。
+
+    ``max_width`` 是中文显示宽度；拉丁字母按 0.55 个中文字宽计算，
+    所以英文允许的字符数要更大，否则 18 会被误当成 18 个英文字母。
+    """
     dur = max(0.6, duration_ms / 1000.0)
     cps = CPS.get(dst_lang, 17.0)
     by_time = int(dur * cps * 1.05)
-    return int(max(6, min(max_width * max_lines, by_time)))
+    limit = max_width * max_lines
+    lang = (dst_lang or "").lower().split("-")[0]
+    if lang not in {"zh", "ja", "ko", "yue", "cmn"}:
+        limit = limit / 0.55
+    return int(max(6, min(limit, by_time)))

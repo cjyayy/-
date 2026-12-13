@@ -260,6 +260,7 @@ class Segmenter:
         self.target_dur = target_dur
         self.gap = gap_ms / 1000.0
         self.max_chars = max_width * max_lines
+        self.latin = False
 
     # ---------------------------------------------------------- 代价
     def _cost(self, dur: float, width: float, text: str, words: List[Dict[str, object]],
@@ -309,6 +310,12 @@ class Segmenter:
         words = _norm_words(asr_segments)
         if not words:
             return []
+        sample = " ".join(str(w.get("text") or "") for w in words)
+        cjk = sum(1 for ch in sample if is_cjk(ch))
+        latin = sum(1 for ch in sample if ch.isalpha() and not is_cjk(ch))
+        # 英文/拉丁语种需要更长的上下文；不能把 max_chars=18 当成
+        # 18 个英文字母来切。中文仍保持原来的显示宽度规则。
+        self.latin = latin > max(8, cjk * 2)
         n = len(words)
 
         # dp[j] = 切到第 j 个词为止的最小代价
@@ -392,7 +399,17 @@ class Segmenter:
                 merged_width = disp_len(prev["source"]) + disp_len(c["source"])
                 # 跨 ASR 段（多半是换人说话）不合并
                 same_seg = prev.get("seg") == c.get("seg")
-                if too_short and same_seg and gap < 400 and merged_width <= self.max_chars and \
+                # Whisper 的英文 ASR 段经常是一小句一个段；如果前一条很短，
+                # 允许跨段合并到同一字幕，避免 "Good morning" 这种上下文被切碎。
+                cross_latin = (
+                    self.latin
+                    and not same_seg
+                    and gap < 500
+                    and not _ends_with(str(prev["source"]), STRONG_END)
+                    and (too_short or disp_len(str(prev["source"])) < self.max_chars * 0.65)
+                )
+                should_merge = (same_seg and too_short and gap < 400) or cross_latin
+                if should_merge and merged_width <= self.max_chars and \
                         (c["end_ms"] - prev["start_ms"]) <= self.max_dur * 1000 * 1.2:
                     prev["source"] = join_words([str(prev["source"]), str(c["source"])])
                     prev["end_ms"] = c["end_ms"]

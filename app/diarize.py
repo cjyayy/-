@@ -26,7 +26,11 @@ _SD = None
 
 def ready() -> bool:
     d = _diar_dir()
-    return (d / "segmentation.onnx").exists() and (d / "embedding.onnx").exists()
+    seg = d / "segmentation.onnx"
+    emb = d / "embedding.onnx"
+    # 0 字节/半截文件不能算 ready，否则取消下载后会误判为可用。
+    return seg.exists() and seg.stat().st_size > 1_000_000 and \
+        emb.exists() and emb.stat().st_size > 1_000_000
 
 
 def download(progress: Optional[Callable[[float, str], None]] = None) -> Path:

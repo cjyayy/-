@@ -704,6 +704,12 @@ def _semantic_merge(pid: str, cues: list, settings: dict, progress_cb=None) -> l
     if len(items) < 2:
         return cues
     max_chars = int((settings.get("subtitle") or {}).get("max_chars") or 18)
+    sample = " ".join(str(c.get("source") or "") for c in cues)
+    cjk_n = sum(1 for ch in sample if "\u4e00" <= ch <= "\u9fff")
+    latin_n = sum(1 for ch in sample if ch.isalpha() and not ("\u4e00" <= ch <= "\u9fff"))
+    if latin_n > max(8, cjk_n * 2):
+        # 18 是中文显示宽度，不是 18 个英文字母。
+        max_chars = max(24, int(max_chars / 0.55))
     def _cb(f, m):
         if progress_cb:
             progress_cb(f, m)
@@ -1111,6 +1117,8 @@ def _run(pid: str) -> None:
                     layout["speaker_names"] = diarize.name_map(turns)
                     store.update_project(pid, layout=layout)
                     _progress(pid, 0.655, f"识别出 {len(set(t['speaker'] for t in turns))} 个说话人")
+        except CancelledError:
+            raise
         except Exception:
             pass
         if _scene_fut is not None:

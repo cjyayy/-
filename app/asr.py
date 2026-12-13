@@ -15,6 +15,40 @@ from typing import Callable, Dict, List, Optional
 
 from .common import MODELS_DIR, ensure_dir
 
+
+def _patch_av_open() -> None:
+    """PyAV 19 removed the ``metadata_errors`` keyword.
+
+    faster-whisper 1.2.x still passes it when decoding a file.  Pinning
+    ``av<19`` is the primary fix; this shim also keeps older/frozen
+    environments working if they happen to have PyAV 19 installed.
+    """
+    try:
+        import av  # type: ignore
+
+        original = av.open
+        if getattr(original, "_substudio_compat", False):
+            return
+
+        def compat_open(*args, **kwargs):
+            if "metadata_errors" in kwargs:
+                try:
+                    return original(*args, **kwargs)
+                except TypeError as exc:
+                    if "metadata_errors" not in str(exc):
+                        raise
+                    kwargs.pop("metadata_errors", None)
+            return original(*args, **kwargs)
+
+        compat_open._substudio_compat = True  # type: ignore[attr-defined]
+        av.open = compat_open  # type: ignore[assignment]
+    except Exception:
+        # 没有安装 av 时，让后续导入给出真正的错误，不要在这里吞掉。
+        return
+
+
+_patch_av_open()
+
 # 只有语气词的句子（Whisper 在音乐/喘气上容易生成这种幻觉）
 _INTERJ_ONLY = re.compile(
     r"^[\s.!?…,，。~\-]*(uh|um|oh|ah|eh|hmm|mmm|huh|ahh|ohh|mm)[\s.!?…,，。~\-]*$",
@@ -115,12 +149,27 @@ def _remote_size(url: str) -> int:
 
 def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
                 span: float = 1.0, label: str = "") -> None:
-    """支持断点续传的单文件下载。"""
-    import urllib.request
+    """支持断点续传的单文件下载。
 
+    先写 ``.part``，完成后原子替换到目标文件。这样取消或断网时，
+    目标文件名不会出现半截模型；下次可以继续下载 ``.part``。
+    """
+    import urllib.request
+    import time
+
+    part = dest.with_name(dest.name + ".part")
+    if dest.exists() and not part.exists():
+        if dest.stat().st_size > 0:
+            return
+        dest.unlink(missing_ok=True)
+    deadline = time.time() + 300
     for attempt in range(6):
         try:
-            have = dest.stat().st_size if dest.exists() else 0
+            if time.time() > deadline:
+                raise TimeoutError("下载超时（5 分钟）")
+            if progress:
+                progress(base, f"{label} 连接下载源")
+            have = part.stat().st_size if part.exists() else 0
             headers = {"User-Agent": "SubStudio/1.0"}
             if have:
                 headers["Range"] = f"bytes={have}-"
@@ -134,8 +183,10 @@ def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
                     # 服务器忽略 Range 返回 200（或首次下载），从头写
                     total = content_len
                     mode, done, have = "wb", 0, 0
-                with open(dest, mode) as f:
+                with open(part, mode) as f:
                     while True:
+                        if time.time() > deadline:
+                            raise TimeoutError("下载超时（5 分钟）")
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break
@@ -146,10 +197,14 @@ def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
                                      f"{label} {done / 1048576:.0f}/{total / 1048576:.0f} MB")
                 if total and done < total:
                     raise IOError(f"incomplete {done}/{total}")
+                if part.exists() and part.stat().st_size > 0:
+                    os.replace(part, dest)
                 return
         except Exception as exc:
             # 用户点取消时进度回调会抛 CancelledError，别当网络错误重试
             if exc.__class__.__name__ == "CancelledError":
+                if part.exists() and part.stat().st_size == 0:
+                    part.unlink(missing_ok=True)
                 raise
             # 416：本地文件和远端一样大（只是 .complete 丢了），直接算完成
             try:
@@ -157,11 +212,14 @@ def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
                 if isinstance(exc, urllib.error.HTTPError) and exc.code == 416:
                     cr = str(exc.headers.get("Content-Range") or "") if exc.headers else ""
                     m = re.search(r"/(\d+)\s*$", cr)
-                    if m and dest.exists() and dest.stat().st_size == int(m.group(1)):
+                    if m and part.exists() and part.stat().st_size == int(m.group(1)):
+                        os.replace(part, dest)
                         return
-                    dest.unlink(missing_ok=True)
+                    part.unlink(missing_ok=True)
             except Exception:
                 pass
+            if part.exists() and part.stat().st_size == 0:
+                part.unlink(missing_ok=True)
             if attempt == 5:
                 raise
             time.sleep(1.5 + attempt)
