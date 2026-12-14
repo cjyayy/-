@@ -1,4 +1,4 @@
-﻿/* 字幕工坊 — 前端应用（无框架，纯 JS） */
+/* 字幕工坊 — 前端应用（无框架，纯 JS） */
 'use strict';
 
 const state = {
@@ -2264,6 +2264,8 @@ function optsFormHtml(o, p, scope) {
         <select class="input" id="${p}Provider">
           <option value="" ${!prov ? 'selected' : ''}>跟随全局设置</option>
           <option value="mymemory" ${prov === 'mymemory' ? 'selected' : ''}>免费接口（无需配置）</option>
+          <option value="google_free" ${prov === 'google_free' ? 'selected' : ''}>Google 免费（无需 Key，失败回退微软）</option>
+          <option value="microsoft_free" ${prov === 'microsoft_free' ? 'selected' : ''}>微软免费（无需 Key，国内可直连）</option>
           <option value="openai" ${prov === 'openai' ? 'selected' : ''}>大模型 API（设置里填 Key）</option>
           <option value="ollama" ${prov === 'ollama' ? 'selected' : ''}>本地模型（Ollama）</option>
         </select></div>
@@ -2433,7 +2435,7 @@ function wireOptsForm(p) {
   const skillWrap = $(`#${p}SkillWrap`);
   const effectiveProvider = () => (sel && sel.value) ||
     ((state.settings && state.settings.translate && state.settings.translate.provider) || '');
-  const isFree = () => effectiveProvider() === 'mymemory';
+  const isFree = () => ['mymemory', 'google_free', 'microsoft_free'].includes(effectiveProvider());
   const providerWrap = $(`#${p}ProviderWrap`);
   const biWrap = $(`#${p}BilingualWrap`);
   const inheritWrap = $(`#${p}InheritWrap`);
@@ -2912,6 +2914,8 @@ function showNewDialog(videoPath, prefill) {
                 <select class="input" id="provider">
                   <option value="">跟随全局设置</option>
                   <option value="mymemory">免费接口（无需配置，质量一般）</option>
+                  <option value="google_free">Google 免费（无需 Key）</option>
+                  <option value="microsoft_free">微软免费（无需 Key）</option>
                   <option value="openai">大模型 API（推荐，需在设置里填 Key）</option>
                   <option value="ollama">本地模型（Ollama）</option>
                 </select>
@@ -2997,12 +3001,12 @@ function showNewDialog(videoPath, prefill) {
   const provVal = preOpts.translate && ('provider' in preOpts.translate)
     ? preOpts.translate.provider : (s.translate && s.translate.provider) || '';
   // 空 = 跟随全局（后端会回落到设置里的翻译服务），不要默认成免费接口
-  $('#provider').value = ['mymemory', 'openai', 'ollama'].includes(provVal) ? provVal : '';
+  $('#provider').value = ['mymemory', 'google_free', 'microsoft_free', 'openai', 'ollama'].includes(provVal) ? provVal : '';
   $('#optPrompt').value = (preOpts.translate && preOpts.translate.prompt) || '';
   const togglePrompt = () => {
     const effective = $('#provider').value ||
       ((state.settings && state.settings.translate && state.settings.translate.provider) || '');
-    const free = effective === 'mymemory';
+    const free = ['mymemory', 'google_free', 'microsoft_free'].includes(effective);
     const trans = mode === 'transcribe';
     $('#promptWrap').classList.toggle('hidden', free || trans);
     if ($('#optSkillWrap')) $('#optSkillWrap').classList.toggle('hidden', free || trans);
@@ -6884,6 +6888,8 @@ const LIVE_WHISPER_MODELS = [
 const LIVE_TRANSLATORS = [
   ['auto', '自动（有 Key 用大模型 / 本机 Ollama / 免费接口）'],
   ['mymemory', '免费公共接口（MyMemory / Google / Bing）'],
+  ['google_free', 'Google 免费（无需 Key）'],
+  ['microsoft_free', '微软免费（无需 Key）'],
   ['deepseek', 'DeepSeek（OpenAI 兼容）'],
   ['openai', 'OpenAI 兼容接口'],
   ['ollama', '本地 Ollama'],
@@ -6942,6 +6948,8 @@ function liveProviderNote(provider) {
   switch (provider) {
     case 'auto': return '自动：有 API Key 优先大模型；否则本机 Ollama；最后免费接口。';
     case 'mymemory': return '免费公共接口：逐句机翻，可能限流/漏条；不认提示词和 Skill；只发送字幕文字。';
+    case 'google_free': return 'Google 免费网页接口：无需 Key；国内网络可能需要代理，失败会自动回退微软。';
+    case 'microsoft_free': return '微软免费翻译：无需 Key；通常国内可直连，失败会回退 Google。';
     case 'ollama': return '本地 Ollama：不联网，占内存；提示词和 Skill 生效。';
     case 'baidu':
     case 'tencent':
@@ -7330,6 +7338,8 @@ function settingsView() {
               <option value="openai">大模型接口（DeepSeek / 硅基流动 / OpenAI 兼容）</option>
               <option value="ollama">本地 Ollama</option>
               <option value="mymemory">免费公共接口（MyMemory，无需 Key）</option>
+              <option value="google_free">Google 免费（无需 Key，失败回退微软）</option>
+              <option value="microsoft_free">微软免费（无需 Key，国内可直连）</option>
               <option value="baidu">百度翻译（AppID + 密钥）</option>
               <option value="youdao">有道翻译（AppKey + AppSecret）</option>
               <option value="tencent">腾讯云翻译（SecretId + SecretKey）</option>
@@ -7975,7 +7985,7 @@ function settingsView() {
     ['#setPromptField', '#setPolishField', '#setCheckField', '#setSkillField', '#setConcField']
       .forEach(sel2 => { const el = $(sel2); if (el) el.classList.toggle('hidden', !llm); });
     const w = $('#freeWarn');
-    if (w) w.classList.toggle('hidden', v !== 'mymemory');
+    if (w) w.classList.toggle('hidden', !['mymemory', 'google_free', 'microsoft_free'].includes(v));
     const cw = $('#cloudWarn');
     if (cw) {
       cw.classList.toggle('hidden',
@@ -9672,4 +9682,3 @@ document.addEventListener('click', (e) => {
 });
 
 boot();
-

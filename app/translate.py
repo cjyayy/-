@@ -305,10 +305,14 @@ class FreeTranslator(BaseTranslator):
     name = "free"
 
     def translate(self, items, src, dst, glossary=None, progress=None):
+        return self._run_backends(items, src, dst, (self._mymemory, self._google, self._bing),
+                                  progress)
+
+    def _run_backends(self, items, src, dst, backends, progress=None):
         out: Dict[int, str] = {}
         remaining = list(items)
         total = max(1, len(items))
-        for backend in (self._mymemory, self._google, self._bing):
+        for backend in backends:
             if not remaining:
                 break
             got = backend(remaining, src, dst)
@@ -335,11 +339,19 @@ class FreeTranslator(BaseTranslator):
             trs: List[str] = []
             for chunk in chunks:
                 try:
-                    url = ("https://translate.googleapis.com/translate_a/single?client=gtx&"
-                           + urllib.parse.urlencode({"sl": sl, "tl": tl, "dt": "t", "q": chunk}))
-                    data = http_json(url, timeout=15)
-                    segs = data[0] if isinstance(data, list) and data else []
-                    tr = "".join(str(s[0]) for s in segs if isinstance(s, list) and s).strip()
+                    # 与 pyVideoTrans 相同的移动端免费入口；translate_a/single
+                    # 目前经常被 Google 直接 302 到验证码页。
+                    url = ("https://translate.google.com/m?"
+                           + urllib.parse.urlencode({"sl": sl, "tl": tl, "hl": tl, "q": chunk}))
+                    page = http_text(url, headers={
+                        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) "
+                                      "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 "
+                                      "Mobile/15E148 Safari/604.1",
+                        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+                        "Cache-Control": "no-cache",
+                    }, timeout=15)
+                    m = re.search(r'<div\s+class=["\']result-container["\']>([^<]+?)<', page)
+                    tr = _html.unescape(m.group(1)).strip() if m else ""
                     if not tr:
                         trs = []
                         break
@@ -356,6 +368,8 @@ class FreeTranslator(BaseTranslator):
     def _bing(self, items, src, dst):
         out: Dict[int, str] = {}
         frm, to = _norm_lang(src, "bing"), _norm_lang(dst, "bing")
+        if frm in ("auto", "detect", ""):
+            frm = ""
         for it in items:
             text = str(it.get("text") or "").strip()
             if not text:
@@ -364,10 +378,22 @@ class FreeTranslator(BaseTranslator):
             trs: List[str] = []
             for chunk in chunks:
                 try:
-                    url = ("https://api-edge.cognitive.microsofttranslator.com/translate?"
-                           + urllib.parse.urlencode({"from": frm, "to": to, "api-version": "3.0"}))
-                    data = http_json(url, [{"Text": chunk}], timeout=15)
-                    tr = (data[0].get("translations") or [{}])[0].get("text", "").strip()
+                    # 2026-09 起旧 edge.microsoft.com/translate/auth 已失效；
+                    # 官方页面当前使用这个免认证接口。
+                    url = ("https://edge.microsoft.com/translate/translatetext?"
+                           + urllib.parse.urlencode({
+                               "from": frm, "to": to, "isEnterpriseClient": "false"}))
+                    data = http_json(
+                        url, [chunk],
+                        headers={
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                          "Chrome/91.0.4472.124 Safari/537.36",
+                            "Content-Type": "application/json",
+                        }, timeout=15)
+                    tr = ""
+                    if isinstance(data, list) and data:
+                        tr = (data[0].get("translations") or [{}])[0].get("text", "").strip()
                     if not tr:
                         trs = []
                         break
@@ -380,6 +406,24 @@ class FreeTranslator(BaseTranslator):
                 out[int(it["id"])] = _join_parts(trs, dst)
             time.sleep(0.02)
         return out
+
+
+class GoogleFreeTranslator(FreeTranslator):
+    """Google 免费网页接口；失败时回退微软，避免整批漏译。"""
+
+    name = "google_free"
+
+    def translate(self, items, src, dst, glossary=None, progress=None):
+        return self._run_backends(items, src, dst, (self._google, self._bing), progress)
+
+
+class MicrosoftFreeTranslator(FreeTranslator):
+    """Microsoft Edge 免费翻译，无需 Key 或登录。"""
+
+    name = "microsoft_free"
+
+    def translate(self, items, src, dst, glossary=None, progress=None):
+        return self._run_backends(items, src, dst, (self._bing, self._google), progress)
 
 
 class OpenAICompatTranslator(BaseTranslator):
@@ -1577,6 +1621,10 @@ def build_translator(cfg: Dict[str, object]) -> BaseTranslator:
         )
     if provider == "mock":
         return MockTranslator()
+    if provider in ("google_free", "freegoogle", "googlefree"):
+        return GoogleFreeTranslator()
+    if provider in ("microsoft_free", "freebing", "bing_free", "microsoft"):
+        return MicrosoftFreeTranslator()
     if provider == "baidu":
         return BaiduTranslator(cfg)
     if provider == "youdao":
