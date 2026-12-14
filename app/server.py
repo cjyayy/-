@@ -1613,7 +1613,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(cfg, dict):
                 return self._err("参数格式不对：translate 应该是对象")
             provider = str(cfg.get("provider") or "").strip().lower()
-            allowed = {"mymemory", "openai", "ollama", "baidu", "youdao",
+            allowed = {"mymemory", "google_free", "microsoft_free",
+                       "openai", "ollama", "baidu", "youdao",
                        "tencent", "aliyun", "xfyun", "azure", "google",
                        "deepl", "mock", "doubao", "qwen", "gemini",
                        "deeplx", "external"}
@@ -1672,7 +1673,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._err("beam 要填数字")
             tr = body.get("translate")
             if isinstance(tr, dict):
-                providers = {"mymemory", "google", "bing", "ollama", "openai", "deepseek",
+                providers = {"mymemory", "google_free", "microsoft_free",
+                             "google", "bing", "ollama", "openai", "deepseek",
                              "custom", "siliconflow", "mock", "baidu", "tencent", "aliyun",
                              "xfyun", "azure", "deepl", "doubao", "qwen",
                              "gemini", "deeplx", "external"}
@@ -3396,6 +3398,5 @@ def serve(port: int = 0) -> ThreadingHTTPServer:
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     return httpd
-
 
 

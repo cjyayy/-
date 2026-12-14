@@ -25,7 +25,8 @@ _ASR = {
     "dolphin": {"cuda": 0.03, "cpu": 0.02},
 }
 # 每条字幕的翻译耗时（秒）
-_TR = {"mymemory": 0.35, "openai": 0.3, "deepseek": 0.3, "custom": 0.3,
+_TR = {"mymemory": 0.35, "google_free": 0.35, "microsoft_free": 0.3,
+       "openai": 0.3, "deepseek": 0.3, "custom": 0.3,
        "siliconflow": 0.3, "ollama": 2.6, "mock": 0.01,
        "baidu": 1.05, "youdao": 0.5, "tencent": 0.35, "aliyun": 0.35,
        "xfyun": 0.35, "azure": 0.3, "google": 0.3, "deepl": 0.35}
