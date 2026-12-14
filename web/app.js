@@ -3457,12 +3457,15 @@ function pollJob(id, gen) {
 
     // 用户可能已经切到设置/说明页，这时只后台刷新，绝不把界面抢回来
     if (state.view !== 'job') {
-      renderSide();
       if (finished) {
+        await loadProjects();
         toast(`项目「${p.name}」处理完成，可以开始审核了`, 4000);
       } else if (!dead) {
         pollJob(id, gen);
+      } else {
+        await loadProjects();
       }
+      renderSide();
       return;
     }
     if (finished) {
@@ -3474,9 +3477,11 @@ function pollJob(id, gen) {
         pollJob(id, gen);
         return;
       }
+      await loadProjects();
       state.overlayKey = '';
       setView('review'); reviewView(); renderSide();
     } else if (dead) {
+      await loadProjects();
       jobView(); renderSide();
     } else {
       jobView();
