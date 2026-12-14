@@ -55,6 +55,27 @@ def _model_dir_for(key: str):
     }.get(key, key)
 
 
+def _model_ready_now(key: str) -> bool:
+    try:
+        from . import diarize as _diar
+        from . import moss_pack as _moss
+        from .asr_ext import punct_ready as _pr, ready as _er
+        from .asr_sense import sense_ready as _sr
+        if key in MODELS:
+            return is_ready(key)
+        if key == "sensevoice":
+            return _sr()
+        if key == "punct":
+            return _pr()
+        if key == "diar":
+            return _diar.ready()
+        if key == "moss":
+            return _moss.ready()
+        return _er(key)
+    except Exception:
+        return False
+
+
 def _cleanup_model(key: str) -> None:
     try:
         d = _model_dir_for(key).resolve()
@@ -182,6 +203,16 @@ def _can_access_project(pid: str, user) -> bool:
     if not user:
         return False
     return store.can_access_project(pid, str(user.get("id") or ""))
+
+
+def _can_access_collection(cid: str, user) -> bool:
+    if _single_user():
+        return True
+    try:
+        vids = store.list_videos(cid)
+    except Exception:
+        return False
+    return any(_can_access_project(v["id"], user) for v in vids)
 
 
 def _can_manage_project(pid: str, proj, user) -> bool:
@@ -567,6 +598,15 @@ class Handler(BaseHTTPRequestHandler):
         self._err("这个操作只允许在本机执行", 403)
         return False
 
+    def _require_local_or_admin(self) -> bool:
+        """设置等敏感能力：本机，或团队版管理员。"""
+        if self._is_local_client():
+            return True
+        if _team_enabled() and team_mod.is_admin(getattr(self, "user", None)):
+            return True
+        self._err("这个操作只允许在本机或团队管理员执行", 403)
+        return False
+
     def _login_allowed(self) -> bool:
         ip = self.client_address[0]
         now = time.time()
@@ -702,6 +742,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/projects/([\w-]+)$", path)
             if m:
                 pid = m.group(1)
+                if not _can_access_project(pid, getattr(self, "user", None)):
+                    return self._err("没有权限", 403)
                 # 先叫停后台任务再删，否则线程醒过来还会往库里写回字幕
                 try:
                     pipeline.cancel(pid)
@@ -746,6 +788,8 @@ class Handler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         name = (qs.get("name") or ["video.mp4"])[0]
         safe = re.sub(r"[^\w.\- ()\u4e00-\u9fff]+", "_", name) or "video.mp4"
+        if safe in (".", "..") or len(safe) > 180:
+            return self._err("文件名不合法", 400)
         if Path(safe).suffix.lower() in _BLOCKED_PATH_EXTS:
             return self._err("不能上传可执行文件，请选择视频 / 音频 / 字幕文件", 400)
         n = int(self.headers.get("Content-Length") or 0)
@@ -910,6 +954,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._serve_file(p, "audio/wav")
 
         if path == "/api/gpu-pack":
+            if not self._origin_ok() or not self._require_local():
+                return
             from . import gpupack
             action = (qs.get("action") or [""])[0]
             if action == "install":
@@ -938,6 +984,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._json(self._health())
         if path == "/api/settings":
+            if not self._require_local_or_admin():
+                return
             s = load_settings()
             if _team_enabled() and not team_mod.is_admin(getattr(self, "user", None)):
                 s = json.loads(json.dumps(s, ensure_ascii=False))
@@ -959,6 +1007,8 @@ class Handler(BaseHTTPRequestHandler):
             pid = m.group(1)
             if not store.get_project(pid):
                 return self._err("项目不存在", 404)
+            if not _can_access_project(pid, getattr(self, "user", None)):
+                return self._err("没有权限", 403)
             f = pipeline.project_dir(pid) / "semantic_original.json"
             if not f.exists():
                 return self._json({"ok": True, "has_backup": False})
@@ -1192,6 +1242,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/projects/([\w-]+)/glossary/export$", path)
         if m:
             pid = m.group(1)
+            if not _can_access_project(pid, getattr(self, "user", None)):
+                return self._err("没有权限", 403)
             proj = store.get_project(pid)
             if not proj:
                 return self._err("项目不存在", 404)
@@ -1389,7 +1441,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err("只有拥有者可以关闭团队协作", 403)
             store.clear_team_accounts()
             s = load_settings()
-            s.setdefault("app", {})["team_mode"] = False
+            # _team_enabled() 的单一事实来源是 single_user；只把 team_mode
+            # 设为 False 会让账号被清空后仍要求登录，owner 被完全锁死。
+            app = s.setdefault("app", {})
+            app["team_mode"] = False
+            app["single_user"] = True
             save_settings(s)
             return self._json({"ok": True})
 
@@ -1510,6 +1566,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
 
         if path == "/api/update/check":
+            if not self._require_local():
+                return
             from . import update
             try:
                 return self._json(update.check(str((body or {}).get("url") or "")))
@@ -1517,6 +1575,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(f"检查更新失败：{exc}")
 
         if path == "/api/update/download":
+            if not self._require_local():
+                return
             from . import update
             if update.JOB.get("running"):
                 return self._json({"ok": True, "already": True})
@@ -1531,6 +1591,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
 
         if path == "/api/update/install":
+            if not self._require_local():
+                return
             from . import update
             try:
                 update.install(str((body or {}).get("path") or ""))
@@ -1609,15 +1671,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(f"AI 助手接口测试失败：{str(exc)[:300]}")
 
         if path == "/api/translate-test":
+            if not self._require_local():
+                return
             cfg = (body or {}).get("translate")
             if not isinstance(cfg, dict):
                 return self._err("参数格式不对：translate 应该是对象")
             provider = str(cfg.get("provider") or "").strip().lower()
             allowed = {"mymemory", "google_free", "microsoft_free",
+                       "auto", "deepseek", "custom", "siliconflow", "bing", "free",
                        "openai", "ollama", "baidu", "youdao",
                        "tencent", "aliyun", "xfyun", "azure", "google",
                        "deepl", "mock", "doubao", "qwen", "gemini",
-                       "deeplx", "external"}
+                       "deeplx"}
             if provider not in allowed:
                 return self._err("未知翻译服务")
             try:
@@ -1633,6 +1698,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(f"测试失败：{str(exc)[:300]}")
 
         if path == "/api/settings":
+            if not self._require_local_or_admin():
+                return
             body = body or {}
             app = body.get("app")
             if isinstance(app, dict):
@@ -1642,11 +1709,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self._err(
                             "监听地址无效：请填 127.0.0.1（只允许本机）、0.0.0.0（局域网）"
                             "或本机的具体 IP，不要带空格。")
+                    if _single_user() and host not in ("127.0.0.1", "localhost", "::1"):
+                        return self._err("单机版没有账号保护，只允许监听 127.0.0.1；局域网请使用团队版")
                     app["host"] = host      # 顺手去掉首尾空格，别存进去再炸一次
                 if "port" in app:
                     try:
                         port = int(app.get("port") or 0)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         return self._err("端口要填数字")
                     if port != 0 and not (1024 <= port <= 65535):
                         return self._err("端口要在 1024–65535 之间（0 表示自动选）")
@@ -1674,11 +1743,11 @@ class Handler(BaseHTTPRequestHandler):
             tr = body.get("translate")
             if isinstance(tr, dict):
                 providers = {"mymemory", "google_free", "microsoft_free",
-                             "google", "bing", "ollama", "openai", "deepseek",
+                             "auto", "free", "google", "bing", "ollama", "openai", "deepseek",
                              "custom", "siliconflow", "mock", "baidu", "tencent", "aliyun",
                              "xfyun", "azure", "deepl", "doubao", "qwen",
                              "gemini", "deeplx", "external"}
-                if tr.get("provider") and str(tr["provider"]) not in providers:
+                if tr.get("provider") and str(tr["provider"]).strip().lower() not in providers:
                     return self._err(f"未知的翻译接口：{tr['provider']}")
                 if "concurrency" in tr:
                     try:
@@ -1708,6 +1777,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(saved)
 
         if path == "/api/cleanup-uploads":
+            if not self._require_local():
+                return
             victims = _unused_uploads()
             orphans = _orphan_project_dirs()
             total = 0
@@ -1791,12 +1862,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": ok})
 
         if path == "/api/quit":
+            if not self._require_local():
+                return
             busy = _busy_jobs()
             if busy and not bool((body or {}).get("force")):
                 return self._err(f"还有 {busy} 个任务在运行，确定要退出吗？", 409)
             # 退出时正在跑的项目必须明确落成“失败”，下次打开不能显示还在处理。
             # 先取消 pipeline，再写失败状态，最后才 os._exit。
             try:
+                pipeline.begin_exit()
                 active = []
                 for _p in store.list_projects(1000):
                     _st = str(_p.get("status") or "")
@@ -1981,7 +2055,8 @@ class Handler(BaseHTTPRequestHandler):
             evt = MODEL_CANCEL.get(key)
             j = MODEL_JOBS.get(key) or {}
             if j.get("paused") and not j.get("running"):
-                _cleanup_model(key)
+                if not _model_ready_now(key):
+                    _cleanup_model(key)
                 MODEL_JOBS[key] = {"running": False, "done": False, "progress": 0.0,
                                    "message": "已取消，已清理下载内容", "error": None,
                                    "cancel_requested": True, "paused": False,
@@ -1993,7 +2068,8 @@ class Handler(BaseHTTPRequestHandler):
                 evt.set()
                 return self._json({"ok": True, "cancelling": True})
             if cleanup:
-                _cleanup_model(key)
+                if not _model_ready_now(key):
+                    _cleanup_model(key)
                 MODEL_JOBS[key] = {"running": False, "done": False, "progress": 0.0,
                                    "message": "已取消，已清理下载内容", "error": None,
                                    "cancel_requested": True, "paused": False,
@@ -2116,6 +2192,8 @@ class Handler(BaseHTTPRequestHandler):
             cid = m.group(1)
             if not store.get_collection(cid):
                 return self._err("项目不存在", 404)
+            if not _can_access_collection(cid, getattr(self, "user", None)):
+                return self._err("没有权限", 403)
             op = str(body.get("op") or "").strip()
             ids = body.get("ids")
             vids = store.list_videos(cid)
@@ -2164,8 +2242,9 @@ class Handler(BaseHTTPRequestHandler):
                               if r.get('updated') else "重译完成：没有需要更新的条目"),
                                              error=None)
                     except pipeline.CancelledError:
-                        store.update_project(vid, status="cancelled", stage="已取消",
-                                             progress=0.0, message="已取消", error=None)
+                        if not pipeline.is_exiting():
+                            store.update_project(vid, status="cancelled", stage="已取消",
+                                                 progress=0.0, message="已取消", error=None)
                     except Exception as exc:
                         log_error(f"批量重新翻译失败 pid={vid}", exc)
                         store.update_project(vid, status="review",
@@ -2214,8 +2293,9 @@ class Handler(BaseHTTPRequestHandler):
                             store.update_project(vid, status="done", stage="已完成",
                                                  progress=1.0, message="渲染完成", error=None)
                         except pipeline.CancelledError:
-                            store.update_project(vid, status="review", stage="已取消渲染",
-                                                 progress=1.0, message="渲染已取消")
+                            if not pipeline.is_exiting():
+                                store.update_project(vid, status="review", stage="已取消渲染",
+                                                     progress=1.0, message="渲染已取消")
                         except Exception as exc:
                             msg = str(exc).strip() or "未知错误"
                             store.update_project(vid, status="review", stage="渲染失败",
@@ -2256,7 +2336,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._err("未知的批量操作")
 
         m = re.match(r"^/api/collections/([\w-]+)/(videos|run|update|delete)$", path)
+        if m and m.group(2) in ("run", "update", "delete") and \
+                not _can_access_collection(m.group(1), getattr(self, "user", None)):
+            return self._err("没有权限", 403)
         if m and m.group(2) == "videos":
+            if not self._require_local():
+                return
             cid = m.group(1)
             coll = store.get_collection(cid)
             if not coll:
@@ -2297,7 +2382,11 @@ class Handler(BaseHTTPRequestHandler):
                     width=int(info.get("width") or 0), height=int(info.get("height") or 0),
                     fps=float(info.get("fps") or 0),
                     has_soft_subs=1 if info.get("subtitle_streams") else 0,
+                    created_by=str(getattr(self, "user", None)["id"])
+                    if getattr(self, "user", None) else "",
                     options={})
+                if _team_enabled() and getattr(self, "user", None):
+                    store.add_project_member(proj["id"], str(self.user["id"]), "pm")
                 added.append(proj)
             return self._json({"ok": True, "added": added, "failed": failed})
 
@@ -2365,6 +2454,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"path": p, "error": err})
 
         if path == "/api/projects/batch":
+            if not self._require_local():
+                return
             paths = body.get("paths")
             opts = body.get("options") or {}
             if not isinstance(paths, list) or not paths:
@@ -2373,6 +2464,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err("参数格式不对：options 应该是对象")
             coll = store.create_collection(
                 str(body.get("name") or "批量项目"), _sanitize_options(opts))
+            creator = getattr(self, "user", None)
             created: List[Dict[str, Any]] = []
             failed: List[Dict[str, str]] = []
             for raw in paths[:50]:
@@ -2394,12 +2486,17 @@ class Handler(BaseHTTPRequestHandler):
                     p, name="", collection_id=coll["id"],
                     src_lang=_norm_lang(opts.get("src_lang"), "auto"),
                     dst_lang=_norm_lang(opts.get("dst_lang"), "zh"),
+                    created_by=str(creator["id"]) if creator else "",
                     options=opts)
+                if _team_enabled() and creator:
+                    store.add_project_member(proj["id"], str(creator["id"]), "pm")
                 created.append(proj)
             return self._json({"ok": True, "created": created, "failed": failed,
                                "queue": pipeline.queue_snapshot()})
 
         if path == "/api/projects":
+            if not self._require_local():
+                return
             video = str(body.get("video_path") or "").strip()
             if not video or not Path(video).exists():
                 return self._err("视频文件不存在")
@@ -2433,6 +2530,8 @@ class Handler(BaseHTTPRequestHandler):
             proj = store.get_project(pid)
             if not proj:
                 return self._err("项目不存在", 404)
+            if not _can_access_project(pid, getattr(self, "user", None)):
+                return self._err("没有权限", 403)
             fields: Dict[str, Any] = {}
             if body.get("options") is not None and not isinstance(body.get("options"), dict):
                 return self._err("设置格式不对：options 应该是对象")
@@ -2457,13 +2556,19 @@ class Handler(BaseHTTPRequestHandler):
             if (store.project_role(pid, str((self.user or {}).get("id") or "")) == "viewer"):
                 return self._err("项目查看者只能查看", 403)
             if op == "delete":
-                sid = int(body.get("id") or 0)
+                try:
+                    sid = int(body.get("id") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    return self._err("字幕 id 参数不合法")
                 if sid:
                     store.delete_segment(pid, sid)
                 return self._json({"ok": True, "segments": store.get_segments(pid)})
 
-            start = int(float(body.get("start_ms") or 0))
-            end = int(float(body.get("end_ms") or 0))
+            try:
+                start = int(float(body.get("start_ms") or 0))
+                end = int(float(body.get("end_ms") or 0))
+            except (TypeError, ValueError, OverflowError):
+                return self._err("字幕时间必须是数字")
             if end <= start:
                 return self._err("结束时间要晚于开始时间")
             if end - start < 300:
@@ -2518,6 +2623,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/projects/([\w-]+)/glossary/import$", path)
         if m:
             pid = m.group(1)
+            if not _can_access_project(pid, getattr(self, "user", None)):
+                return self._err("没有权限", 403)
             if not store.get_project(pid):
                 return self._err("项目不存在", 404)
             text = str(body.get("text") or "")
@@ -2633,6 +2740,14 @@ class Handler(BaseHTTPRequestHandler):
             opts = body.get("options") or {}
             if not isinstance(opts, dict):
                 return self._err("参数格式不对：options 应该是对象")
+            # 刚点取消时 worker 可能还在释放；短暂等它收尾，避免用户
+            # 立刻点“重新生成”却得到 409。
+            if pipeline.is_busy(pid) and str(proj.get("status") or "") == "cancelled":
+                for _ in range(60):
+                    if not pipeline.is_busy(pid):
+                        break
+                    time.sleep(0.1)
+                proj = store.get_project(pid) or proj
             if pipeline.is_busy(pid) or str(proj.get("status") or "") in (
                     "running", "queued", "translating", "rendering"):
                 return self._err("这个项目正在处理中，等它结束（或先取消）再重新生成", 409)
@@ -2691,6 +2806,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
 
         if action == "import-subtitle":
+            if not self._require_local():
+                return
             raw_path = str(body.get("path") or "").strip()
             if not raw_path:
                 return self._err("没有收到字幕文件")
@@ -3032,8 +3149,9 @@ class Handler(BaseHTTPRequestHandler):
                               if r.get('updated') else "重译完成：没有需要更新的条目"),
                                          error=None)
                 except pipeline.CancelledError:
-                    store.update_project(pid, status="cancelled", stage="已取消",
-                                         progress=0.0, message="已取消", error=None)
+                    if not pipeline.is_exiting():
+                        store.update_project(pid, status="cancelled", stage="已取消",
+                                             progress=0.0, message="已取消", error=None)
                 except Exception as exc:
                     log_error(f"重新翻译失败 pid={pid}", exc)
                     store.update_project(pid, status="review", progress=1.0, stage="翻译未完成",
@@ -3079,8 +3197,9 @@ class Handler(BaseHTTPRequestHandler):
                                          progress=1.0, message="渲染完成", error=None)
                 except pipeline.CancelledError:
                     # 取消不算失败，退回审核页
-                    store.update_project(pid, status="review", stage="已取消渲染",
-                                         progress=1.0, message="渲染已取消", error=None)
+                    if not pipeline.is_exiting():
+                        store.update_project(pid, status="review", stage="已取消渲染",
+                                             progress=1.0, message="渲染已取消", error=None)
                 except Exception as exc:
                     msg = str(exc).strip() or "未知错误（可查看 data\\logs\\app.log）"
                     # 渲染失败也退回审核页，方便直接重试
@@ -3143,7 +3262,8 @@ class Handler(BaseHTTPRequestHandler):
                     store.update_project(pid, status="done", stage="配音完成",
                                          progress=1.0, message="配音完成", error=None)
                 except pipeline.CancelledError:
-                    store.update_project(pid, status="review", stage="配音已取消")
+                    if not pipeline.is_exiting():
+                        store.update_project(pid, status="review", stage="配音已取消")
                 except Exception as exc:
                     store.update_project(pid, status="failed", stage="配音失败",
                                          error=f"配音失败：{exc}")
@@ -3389,14 +3509,18 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
 
+class _ExclusiveHTTPServer(ThreadingHTTPServer):
+    # Windows 上 HTTPServer 默认 allow_reuse_address=True，会让“端口已被
+    # 别的程序占用”也静默绑定成功，随后请求全部被旧进程接收。
+    allow_reuse_address = False
+
+
 def serve(port: int = 0) -> ThreadingHTTPServer:
     store.init_db()
     global _AUTH_PASSWORD
     settings = load_settings()
     _AUTH_PASSWORD = str(settings["app"].get("password") or "")
     host = str(settings["app"].get("host") or "127.0.0.1").strip() or "127.0.0.1"
-    httpd = ThreadingHTTPServer((host, port), Handler)
+    httpd = _ExclusiveHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     return httpd
-
-

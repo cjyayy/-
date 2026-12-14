@@ -19,7 +19,7 @@ README.md              版本说明（如果写了具体版本）
 GitHub Actions 会从 tag 自动传入版本号：
 
 ```text
-v1.27.3 → 1.27.3
+v1.27.9 → 1.27.9
 ```
 
 ### 2. 确认模型许可
@@ -63,13 +63,13 @@ python main.py --new
 触发方式：
 
 ```text
-push tag v1.27.3
+push tag v1.27.9
 ```
 
 或者手动：
 
 ```text
-Actions → Build Windows Release → Run workflow
+Actions → Build Windows Release → Run workflow（必须填写 version，例如 1.27.10）
 ```
 
 工作流会：
@@ -97,24 +97,14 @@ SubStudio-<version>-src.zip
 SHA256SUMS.txt
 ```
 
-如果提供自签名安装包，还应上传：
-
-```text
-Install-Certificate.cmd
-SubStudio-CodeSigning.cer
-```
-
-如果使用正式代码签名证书，请在本地或 CI 中给安装包签名后再上传。
-
 ### Actions 构建的安装包是否签名？
 
 默认 Actions 构建的安装包是**未签名**的。  
 如果直接发布，Windows 会提示未知发布者。
 
-推荐二选一：
-
-1. 本地用自签名证书签名后上传（当前项目已有证书）；
-2. 配置正式代码签名证书，在 CI 中签名。
+当前发布流程**不**上传自签名证书/安装证书脚本，也不要把本地签名包和
+CI 未签名包混在同一个 Release 里。若以后配置正式代码签名，再把签名步骤
+接进 CI，并同步更新 README 的签名说明。
 
 ---
 
@@ -124,8 +114,8 @@ SubStudio-CodeSigning.cer
 
 ```powershell
 git add .
-git commit -m "release: v1.27.3"
-git tag v1.27.3
+git commit -m "release: v1.27.9"
+git tag v1.27.9
 git push origin main --tags
 ```
 
@@ -149,9 +139,9 @@ GitHub → Actions → Build Windows Release
 确认文件：
 
 ```text
-SubStudio-Setup-1.27.3.exe
-SubStudio-1.27.3-portable.zip
-SubStudio-1.27.3-src.zip
+SubStudio-Setup-1.27.9.exe
+SubStudio-1.27.9-portable.zip
+SubStudio-1.27.9-src.zip
 SHA256SUMS.txt
 ```
 
@@ -245,7 +235,7 @@ data/models/fw-tiny/.complete
 ## 七、发布后的推荐文案
 
 ```text
-字幕工坊 v1.27.3
+字幕工坊 v1.27.9
 
 Windows 本地字幕工作站。
 安装包已带 Whisper tiny，安装后即可直接试用。
@@ -256,5 +246,5 @@ Windows 本地字幕工作站。
 - 便携版
 - 源码
 
-注意：安装包使用自签名证书，Windows 可能提示未知发布者。
+注意：安装包由 CI 构建，当前未签名，Windows 可能提示未知发布者。
 ```

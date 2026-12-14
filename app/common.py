@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 APP_NAME = "字幕工坊"
-APP_VERSION = "1.27.8"
+APP_VERSION = "1.27.9"
 
 
 # ---------------------------------------------------------------- 路径
@@ -198,6 +198,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "staged": True,
         "tray": True,
         "team_mode": False,
+        "single_user": True,
         "host": "127.0.0.1",
         "password": "",
     },
@@ -616,7 +617,6 @@ def safe_filename(name: str, ext: str = "") -> str:
     if ext and not base.lower().endswith(ext.lower()):
         base += ext
     return base
-
 
 
 

@@ -1,6 +1,6 @@
 ; 字幕工坊 · SubStudio
 ; GitHub Actions / 本地构建共用安装包脚本
-; 用法：ISCC.exe /DMyAppVersion=1.27.3 installer\SubStudio.iss
+; 用法：ISCC.exe /DMyAppVersion=1.27.9 installer\SubStudio.iss
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
@@ -27,6 +27,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64compatible
 MinVersion=10.0
 UninstallDisplayIcon={app}\{#MyAppExeName}
 LicenseFile=..\LICENSE
@@ -52,9 +53,6 @@ Source: "settings.json"; DestDir: "{app}\data"; DestName: "settings.json"; Flags
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\在线视频下载-Cookie说明.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\首次使用-下载基础模型.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

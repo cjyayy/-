@@ -102,7 +102,6 @@ def _download_tar(url: str, dest: Path,
     if tmp.exists() and tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
     sources = [url] + [m + url for m in _MIRRORS]
-    deadline = time.time() + 300
     for attempt in range(10):
         src = sources[attempt % len(sources)]
         have = tmp.stat().st_size if tmp.exists() else 0
@@ -110,8 +109,6 @@ def _download_tar(url: str, dest: Path,
         if have:
             headers["Range"] = f"bytes={have}-"
         try:
-            if time.time() > deadline:
-                raise TimeoutError("模型下载超时（5 分钟）")
             if progress:
                 progress(0.05, "连接模型下载源")
             req = urllib.request.Request(src, headers=headers)
@@ -124,8 +121,6 @@ def _download_tar(url: str, dest: Path,
                     have, mode = 0, "wb"
                 with open(tmp, mode) as f:
                     while True:
-                        if time.time() > deadline:
-                            raise TimeoutError("模型下载超时（5 分钟）")
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break

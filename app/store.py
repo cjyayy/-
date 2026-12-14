@@ -486,6 +486,16 @@ def recover_stale_jobs() -> int:
                     ("上次处理被意外中断（软件被关闭或崩溃），没有生成任何字幕。请点「重新生成」。",
                      time.time(), pid))
             n += 1
+        # 预览转码的“进行中”标记只在内存线程里；崩溃/强杀后它会永远
+        # 留在 layout 里，导致以后 /proxy 一直返回 already，无法重新生成。
+        for r in c.execute("SELECT id, layout FROM projects").fetchall():
+            try:
+                lay = json.loads(r["layout"] or "{}")
+            except Exception:
+                continue
+            if lay.pop("previewing", None) is not None:
+                c.execute("UPDATE projects SET layout=?, updated_at=? WHERE id=?",
+                          (json.dumps(lay, ensure_ascii=False), time.time(), r["id"]))
     return n
 
 

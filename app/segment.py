@@ -13,7 +13,37 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 STRONG_END = "。！？!?…"
 WEAK_END = "，,、；;：:"
-ALL_PUNCT = STRONG_END + WEAK_END + "“”\"'（）()《》—–-"
+ALL_PUNCT = STRONG_END + WEAK_END + ".“”\"'（）()《》—–-"
+
+_ABBREV = {
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc",
+    "inc", "ltd", "co", "no", "vol", "fig", "jan", "feb", "mar", "apr",
+    "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+}
+
+
+def _sentence_break(text: str) -> bool:
+    """判断文本是否已经到句末；英文缩写/小数/首字母不当作断点。"""
+    t = (text or "").strip().rstrip("\"'”’)]}")
+    if not t:
+        return False
+    if t[-1] in STRONG_END:
+        return True
+    if t[-1] != ".":
+        return False
+    words = t.split()
+    last = words[-1].lower() if words else ""
+    if last.rstrip(".") in _ABBREV:
+        return False
+    # initials / dotted abbreviations: U.S.A. / D.C. / p.m. / e.g.
+    if re.fullmatch(r"(?:[a-z]\.)+[a-z]?\.?", last):
+        return False
+    if re.fullmatch(r"[a-z]\.", last):
+        return False
+    # decimal like 3.14
+    if re.search(r"\d\.\d+$", t):
+        return False
+    return True
 
 _CJK_RANGES = ((0x2E80, 0x9FFF), (0xF900, 0xFAFF), (0xFF00, 0xFFEF), (0x3000, 0x303F))
 
@@ -126,7 +156,7 @@ def wrap_text(text: str, max_width: float = 18.0, max_lines: int = 2) -> str:
             if not tail or disp_len(tail) > soft * (left - 1):
                 continue
             score = -abs(acc / max_width - 0.92)
-            if ch in STRONG_END or ch in WEAK_END:
+            if ch in STRONG_END or ch in WEAK_END or ch == ".":
                 score += 2.0
             elif ch == " ":
                 score += 1.0
@@ -281,7 +311,7 @@ class Segmenter:
 
         last = str(words[j - 1]["text"])
         first = str(words[i]["text"])
-        if _ends_with(last, STRONG_END):
+        if _sentence_break(last):
             c -= 1.1
         elif _ends_with(last, WEAK_END):
             c -= 0.35
@@ -294,7 +324,7 @@ class Segmenter:
                 c -= 0.6
             elif gap < 0.08 and not _ends_with(last, ALL_PUNCT):
                 c += 1.0                       # 词间无缝，切开容易读起来怪
-            if _ends_with(last, STRONG_END) and gap < 0.05:
+            if _sentence_break(last) and gap < 0.05:
                 c -= 0.2
             # ASR 段边界通常就是换句/换人，优先在这里切
             if words[j].get("seg") != words[j - 1].get("seg"):
@@ -405,7 +435,7 @@ class Segmenter:
                     self.latin
                     and not same_seg
                     and gap < 500
-                    and not _ends_with(str(prev["source"]), STRONG_END)
+                    and not _sentence_break(str(prev["source"]))
                     and (too_short or disp_len(str(prev["source"])) < self.max_chars * 0.65)
                 )
                 # 同一条 ASR 段里，英文也尽量保留完整句子；只要两行装得下
@@ -415,7 +445,7 @@ class Segmenter:
                     and same_seg
                     and gap < 350
                     and merged_width <= self.max_chars
-                    and not _ends_with(str(prev["source"]), STRONG_END)
+                    and not _sentence_break(str(prev["source"]))
                 )
                 should_merge = (same_seg and too_short and gap < 400) or cross_latin or latin_join
                 if should_merge and merged_width <= self.max_chars and \

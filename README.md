@@ -37,8 +37,8 @@
 
 更好的模型（SenseVoice、FireRedASR2、MOSS、large-v3-turbo 等）在软件内按需下载。
 
-> 安装包可能使用自签名证书或 CI 未签名构建，Windows 可能提示“未知发布者”。  
-> 自签名包可先运行 `Install-Certificate.cmd`；其他情况选择“更多信息 → 仍要运行”。
+> 当前 GitHub Actions 构建的安装包未签名，Windows 可能提示“未知发布者”。  
+> 选择“更多信息 → 仍要运行”即可。正式代码签名证书尚未配置。
 
 ---
 
@@ -84,7 +84,7 @@
 | 字幕改完还要找工具压制 | 内置字幕样式、渲染、软字幕封装、配音 |
 | 关窗口后任务状态混乱 | 原生窗口关闭选择；退出任务明确标记失败 |
 | 模型下载中断要从头来 | 模型下载可中断、继续、取消并清理 |
-| 在线视频还要另找工具 | 内置 yt-dlp / lux，B 站、YouTube、VK 等链接直接下 |
+| 在线视频还要另找工具 | 按需下载 yt-dlp / lux，B 站、YouTube、VK 等链接直接下 |
 
 一句话：
 
@@ -185,16 +185,8 @@
 SubStudio-Setup-x.y.z.exe
 ```
 
-发布包可能使用**自签名证书**，也可能是 CI 未签名构建，Windows 可能提示“未知发布者”。
-
-如果 Release 同时提供：
-
-```text
-Install-Certificate.cmd
-SubStudio-CodeSigning.cer
-```
-
-可以先运行证书安装脚本，再安装程序。
+当前发布包由 GitHub Actions 构建，**未做代码签名**。  
+Windows 可能提示“未知发布者”，选择“更多信息 → 仍要运行”即可。
 
 安装后：
 
@@ -635,12 +627,13 @@ dist/SubStudio/SubStudio.exe
 - WebView2 / pywebview / pythonnet；
 - 前端静态文件。
 
-安装包使用 Inno Setup，脚本在仓库外的发行版工程中维护。
+安装包使用 Inno Setup，脚本在 `installer/SubStudio.iss` 中维护。
 
 ### 签名说明
 
-本项目本地发布包使用自签名证书，CI 构建默认未签名。  
-Windows SmartScreen 可能提示未知发布者；自签名包可先运行证书安装脚本，其他情况选择“仍要运行”。
+当前 GitHub Actions 构建的发布包**未做代码签名**。  
+Windows SmartScreen 可能提示“未知发布者”，选择“更多信息 → 仍要运行”即可。  
+要从根本上消除提示，需要配置正式的代码签名证书。
 
 ---
 
@@ -692,8 +685,8 @@ Release 安装包已经自带 tiny，可以直接试；源码版可以先下载 
 <details>
 <summary><b>为什么安装包提示未知发布者？</b></summary>
 
-发布包可能使用自签名证书，或由 CI 未签名构建。  
-自签名包可以安装随附证书；未签名包选择“仍要运行”即可。正式代码签名证书需要额外购买和配置。
+发布包由 GitHub Actions 构建，当前未做代码签名。  
+Windows 可能提示未知发布者，选择“仍要运行”即可。正式代码签名证书需要额外购买和配置。
 
 
 </details>
@@ -723,7 +716,7 @@ Release 安装包已经自带 tiny，可以直接试；源码版可以先下载 
 - **在线平台会变化**：yt-dlp / lux 需要保持更新。
 - **MOSS 为可选组件**：完整版包含运行时，简略版不包含。
 - **字幕质量取决于模型和素材**：方言、强背景音乐、多人重叠说话仍可能需要人工校对。
-- **安装包是自签名**：不是商业证书，SmartScreen 可能提示。
+- **安装包未签名**：不是商业代码签名证书，SmartScreen 可能提示。
 
 ---
 

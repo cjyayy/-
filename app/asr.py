@@ -162,11 +162,8 @@ def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
         if dest.stat().st_size > 0:
             return
         dest.unlink(missing_ok=True)
-    deadline = time.time() + 300
     for attempt in range(6):
         try:
-            if time.time() > deadline:
-                raise TimeoutError("下载超时（5 分钟）")
             if progress:
                 progress(base, f"{label} 连接下载源")
             have = part.stat().st_size if part.exists() else 0
@@ -185,8 +182,6 @@ def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
                     mode, done, have = "wb", 0, 0
                 with open(part, mode) as f:
                     while True:
-                        if time.time() > deadline:
-                            raise TimeoutError("下载超时（5 分钟）")
                         chunk = r.read(1 << 20)
                         if not chunk:
                             break
@@ -203,6 +198,13 @@ def _fetch_file(url: str, dest: Path, progress=None, base: float = 0.0,
         except Exception as exc:
             # 用户点取消时进度回调会抛 CancelledError，别当网络错误重试
             if exc.__class__.__name__ == "CancelledError":
+                if part.exists() and part.stat().st_size == 0:
+                    part.unlink(missing_ok=True)
+                raise
+            # 可选文件（例如部分模型没有 vocabulary.json）404 时没必要
+            # 重试 6 次，直接把控制权还给 download_model 去试下一个文件/源。
+            import urllib.error
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
                 if part.exists() and part.stat().st_size == 0:
                     part.unlink(missing_ok=True)
                 raise
@@ -238,6 +240,16 @@ def download_model(key: str, progress: ProgressCB = None) -> Path:
         if is_ready(key):
             return target
         ensure_dir(target)
+        # 旧版下载直接写最终文件名，崩溃/取消后可能留下无法识别的半截
+        # model.bin，而没有 .complete 标记。重新下载时先清掉这个不完全目录，
+        # 否则 _fetch_file 会把已存在的文件当成“已完成”而永远不修复。
+        if target.exists() and not (target / ".complete").exists():
+            for _f in target.iterdir():
+                if _f.is_file():
+                    try:
+                        _f.unlink()
+                    except OSError:
+                        pass
         # 磁盘不够就别开始下，避免下到一半失败还占着空间
         try:
             import shutil as _sh
@@ -277,7 +289,9 @@ def download_model(key: str, progress: ProgressCB = None) -> Path:
                         if exc.__class__.__name__ == "CancelledError":
                             raise
                         continue
-                if _model_files_ok(target) and (target / "model.bin").stat().st_size >= size * 0.99:
+                _bin = target / "model.bin"
+                if _model_files_ok(target) and _bin.exists() and \
+                        _bin.stat().st_size >= max(1_000_000, int(size * 0.99)):
                     (target / ".complete").write_text("ok", encoding="utf-8")
                     if progress:
                         progress(1.0, "模型就绪")

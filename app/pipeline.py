@@ -31,7 +31,17 @@ _TR_ACTIVE: Dict[str, bool] = {}
 _HANDOFF: set = set()           # 已把棒子交给翻译队列的 pid（prepare worker 不要再 _finish）
 _REQUEUE: set = set()           # 正在收尾、但用户已经点了"重跑"的 pid（收尾完自动重排）
 _QUEUE_CV_TR = threading.Condition()
+_EXITING = False                # 程序正在退出：worker 不要再把 failed 覆盖回 review
 CACHE_DIR = DATA_DIR / "cache"
+
+
+def begin_exit() -> None:
+    global _EXITING
+    _EXITING = True
+
+
+def is_exiting() -> bool:
+    return _EXITING
 
 
 def _cache_path(key: str) -> Path:
@@ -161,7 +171,8 @@ def _worker_loop() -> None:
             store.update_project(pid, status="running", stage="准备", message="")
             _run(pid)
         except CancelledError:
-            store.update_project(pid, status="cancelled", stage="已取消")
+            if not is_exiting():
+                store.update_project(pid, status="cancelled", stage="已取消")
         except Exception as exc:
             traceback.print_exc()
             store.update_project(pid, status="failed", stage="失败", error=f"{exc}")
@@ -218,7 +229,8 @@ def _tr_worker_loop() -> None:
         try:
             _run(pid)
         except CancelledError:
-            store.update_project(pid, status="cancelled", stage="已取消")
+            if not is_exiting():
+                store.update_project(pid, status="cancelled", stage="已取消")
         except Exception as exc:
             traceback.print_exc()
             store.update_project(pid, status="failed", stage="失败", error=f"{exc}")
@@ -417,9 +429,20 @@ def cancel(pid: str) -> None:
     _CANCEL.add(pid)
     _REQUEUE.discard(pid)
     remove_from_queue(pid)
+    orphan_handoff = False
     with _QUEUE_CV_TR:
         if pid in _TR_QUEUE:
             _TR_QUEUE.remove(pid)
+        # prepare worker 已经把任务交给翻译队列、但翻译 worker 还没来得及
+        # 认领时取消：此时 _ACTIVE 已 pop，没人会再调用 _finish/_HANDOFF.clear，
+        # 必须在这里收尾，否则项目的 is_busy 永远为 True。
+        if pid in _HANDOFF and pid not in _TR_ACTIVE:
+            orphan_handoff = True
+    if orphan_handoff:
+        _HANDOFF.discard(pid)
+        _STAGE.pop(pid, None)
+        RUNNING.pop(pid, None)
+        _finish(pid)
     store.update_project(pid, status="cancelled", stage="已取消")
 
 
@@ -834,15 +857,6 @@ def _run(pid: str) -> None:
     fps = float(info["fps"]) or 30.0
     store.update_project(pid, duration=info["duration"], width=width,
                          height=height, fps=fps, options=opts)
-    # 浏览器解不了的编码/过大文件：处理时顺手在后台转好预览，用户点开即可修改
-    try:
-        if needs_preview(info, video):
-            lay0 = dict(store.get_project(pid).get("layout") or {})
-            lay0["needs_preview"] = True
-            store.update_project(pid, layout=lay0)
-            enqueue_preview(pid)
-    except Exception:
-        pass
     _check_cancel(pid)
 
     _stage = _STAGE.get(pid, "")
@@ -860,6 +874,16 @@ def _run(pid: str) -> None:
         layout = analyze_layout(pid, info, opts)
         store.update_project(pid, layout=layout, sub_mode=layout["sub_mode"],
                              band_top=layout.get("band_top"), band_bottom=layout.get("band_bottom"))
+    # 预览必须等 audio_only 写入 layout 后再排；否则纯音频项目会先按
+    # 视频模式转码，导致预览失败/竞态。
+    try:
+        if needs_preview(info, video):
+            lay0 = dict(store.get_project(pid).get("layout") or {})
+            lay0["needs_preview"] = True
+            store.update_project(pid, layout=lay0)
+            enqueue_preview(pid)
+    except Exception:
+        pass
     _check_cancel(pid)
 
     # 语言优先取本次选项；老项目/接口调用可能只写了项目表里的列，兜一下，
@@ -1325,7 +1349,7 @@ def _run(pid: str) -> None:
         try:
             _got = translator.translate(
                 pending, src_lang, dst_lang, glossary,
-                progress=lambda f, m: _progress(pid, 0.68 + f * 0.28, "翻译", m))
+                progress=_tr_progress)
             result.update(_got)
             if not _got:
                 # 模型一个字都没给（输出格式坏了/全是无效 JSON）：给个能看懂的提示
@@ -1973,7 +1997,7 @@ def _prev_worker_loop() -> None:
             lay = dict((store.get_project(pid) or {}).get("layout") or {})
             lay.pop("previewing", None)
             lay["preview_error"] = str(exc)[:200]
-            store.update_project(pid, layout=lay)
+            store.update_project(pid, layout=lay, _layout_replace=True)
 
 
 def enqueue_preview(pid: str) -> None:
@@ -2032,14 +2056,14 @@ def make_preview(pid: str, height: int = 480) -> Dict[str, Any]:
     p = run_cmd(cmd, timeout=7200)
     if p.returncode != 0 or not out.exists():
         layout.pop("previewing", None)
-        store.update_project(pid, layout=layout)
+        store.update_project(pid, layout=layout, _layout_replace=True)
         raise RuntimeError(f"预览转码失败：{(p.stderr or '')[-300:]}")
     if _abort_if_deleted(pid, pdir):
         raise RuntimeError("项目已删除")
     layout["preview_path"] = str(out)
     layout["preview_ready"] = True
     layout.pop("previewing", None)
-    store.update_project(pid, layout=layout)
+    store.update_project(pid, layout=layout, _layout_replace=True)
     return {"path": str(out), "size": out.stat().st_size}
 
 
@@ -2308,5 +2332,3 @@ def export_xlsx(pid: str, path: Optional[Path] = None) -> Path:
     ws.freeze_panes = "A2"
     wb.save(path)
     return path
-
-

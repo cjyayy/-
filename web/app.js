@@ -637,7 +637,7 @@ function renderSide() {
   const list = $('#sideList');
   if (!list) return;
   const cols0 = state.collections || [];
-  const sig = state.cid + '|' + cols0.map(c => `${c.id}:${c.name}:${c.count}:${c.status}:${c.duration}`).join('|');
+  const sig = state.cid + '|' + cols0.map(c => `${c.id}:${c.name}:${c.count}:${c.duration}:${c.running || 0}:${c.queued || 0}:${c.failed || 0}:${c.finished || 0}`).join('|');
   if (sig === state.sideSig) return;      // 内容没变就别重建 DOM（否则点击会被吞）
   state.sideSig = sig;
   list.innerHTML = '';
@@ -2029,13 +2029,13 @@ function startCollPoll(cid) {
   tick();
 }
 
-async function runVideos(cid, ids) {
+async function runVideos(cid, ids, opts = {}) {
   try {
     const body = ids && ids.length ? JSON.stringify({ ids }) : '{}';
     const r = await api(`/api/collections/${cid}/run`, { method: 'POST', body });
     const n = (r.started || []).length;
     toast(n ? `已开始处理 ${n} 个视频` : '没有需要处理的视频', 3000);
-    openCollection(cid);
+    if (opts.navigate !== false) openCollection(cid);
     loadProjects();
   } catch (e) { toast(e.message, 5000); }
 }
@@ -2549,7 +2549,16 @@ function startQueuePoll() {
   const tick = async () => {
     if (gen !== state.queueGen) return;
     if (state.view !== 'home' || !$('#queueCard')) return;
-    await renderQueue();
+    const active = await renderQueue();
+    if (gen !== state.queueGen) return;
+    if (state.queueWasActive && !active) {
+      // 队列排空后项目状态已经改变；不刷新首页/侧栏会一直显示“处理中”。
+      state.queueWasActive = false;
+      await loadProjects();
+      if (state.view === 'home') { homeView(); return; }
+    } else {
+      state.queueWasActive = !!active;
+    }
     if (gen !== state.queueGen) return;
     state.queueTimer = setTimeout(tick, 1500);
   };
@@ -2558,16 +2567,16 @@ function startQueuePoll() {
 
 async function renderQueue() {
   const el = $('#queueCard');
-  if (!el) return;
+  if (!el) return false;
   let q;
-  try { q = await api('/api/queue'); } catch (e) { return; }
+  try { q = await api('/api/queue'); } catch (e) { return false; }
   const items = q.items || [];
-  if (!items.length && !q.paused) { el.innerHTML = ''; el.dataset.sig = ''; return; }
+  if (!items.length && !q.paused) { el.innerHTML = ''; el.dataset.sig = ''; return false; }
   // 队列没变化就不重绘：否则每 1.5 秒重建一次 DOM，
   // 用户点「置顶/取消」时按钮可能正好被换掉，点了跟没点一样
   const sig = JSON.stringify([q.paused, q.parallel, q.waiting, q.active,
     items.map(i => [i.id, i.status, Math.round((i.progress || 0) * 100), i.stage])]);
-  if (el.dataset.sig === sig && el.firstChild) return;
+  if (el.dataset.sig === sig && el.firstChild) return true;
   el.dataset.sig = sig;
   const rows = items.map((it, i) => {
     const running = it.status === 'running';
@@ -2627,6 +2636,7 @@ async function renderQueue() {
       await renderQueue();
     };
   });
+  return true;
 }
 
 async function pickAndCreate() {
@@ -3073,7 +3083,7 @@ function showNewDialog(videoPath, prefill) {
     const srcTxt = $('#srcLang').selectedOptions[0]?.textContent || '';
     const dstTxt = $('#dstLang').selectedOptions[0]?.textContent || '';
     const task = mode === 'transcribe' ? '转录（只识别，不翻译）' : `翻译：${srcTxt} → ${dstTxt}`;
-    const subTxt = ({ auto: '自动判断', yes: '内嵌字幕轨', hard: '画面硬字幕', no: '没有字幕' })[subMode] || subMode;
+    const subTxt = ({ auto: '自动判断', yes: '内嵌字幕轨', hard: '画面硬字幕', ocr: '画面硬字幕（OCR 读字）', no: '没有字幕' })[subMode] || subMode;
     let eraseTxt = '';
     if ((subMode === 'hard' || subMode === 'ocr') && $('#eraseOpt') && $('#eraseOpt').checked) {
       eraseTxt = '，并擦除原字幕（' + ($('#eraseMode').value === 'ai' ? '无痕 AI' : '快速') + '）';
@@ -3324,7 +3334,7 @@ function videoIntroView() {
   const backHome = () => { setView('home'); homeView(); };
   const start = async () => {
     try {
-      await runVideos(p.collection_id || state.cid, [p.id]);
+      await runVideos(p.collection_id || state.cid, [p.id], { navigate: false });
       await openProject(p.id);
     } catch (e) { toast(e.message, 5000); }
   };
@@ -4493,6 +4503,7 @@ function renderRows() {
         ${s.track ? `<span class="chip">${esc(s.track)} 轨</span>` : ''}
         ${(s.style && Object.keys(s.style).length) ? '<span class="chip style">样式</span>' : ''}
         ${s.status === 'approved' ? '<span class="chip ok">已通过</span>' :
+          s.status === 'edited' ? '<span class="chip">已修改</span>' :
           flags.length ? `<span class="chip warn">${flagText(flags)}</span>` :
           '<span class="chip">机翻</span>'}
       </div>`;
@@ -6203,7 +6214,7 @@ function helpView() {
           · <b>快速</b>：周边像素插值，秒级。纯色 / 暗背景几乎像素级一致，渐变也基本看不出，复杂运动背景会有横向拖影。<br>
           · <b>无痕 AI（LaMa）</b>：生成式修复，复杂背景也干净，但很慢（1080p 约 1.8 秒/帧，静止镜头会自动复用上一帧）。
             需要先下载模型（约 208MB），审核页勾上「无痕 AI」会出现下载按钮，设置页也有。
-            有 NVIDIA 显卡的话，设置里再下「GPU 加速包」（约 405MB），装完重启能快约 9 倍。</p>
+ 有 NVIDIA 显卡的话，设置里再下「GPU 加速包」（约 1.6GB），装完重启能快约 9 倍。</p>
         <p class="muted">没检测到字幕区域时不会擦，项目信息里会标「擦除未生效」。</p>
 
         <h3>6. 语音检测（静音过滤）——什么时候会坑你</h3>
@@ -6534,6 +6545,10 @@ function liveSetStatus(st) {
     pill.textContent = s.running ? (s.mode === 'transcribe' ? '转录中' : 'LIVE') : (s.error ? '异常' : '待机');
     pill.className = 'live-pill ' + (s.running ? 'on' : (s.error ? 'err' : ''));
   }
+  const now = $('#liveNow');
+  if (now && s.running && !s.error && !(s.lastId || 0)) {
+    now.innerHTML = '<div class="live-empty"><div class="live-empty-icon">🎧</div><div>正在监听…</div><small>识别到对白后会显示在这里。</small></div>';
+  }
 }
 function liveAppend(caps) {
   const s = state.live || {};
@@ -6702,7 +6717,10 @@ async function liveView() {
       const st = await api('/api/live/start', { method: 'POST', body: JSON.stringify(body) });
       liveSetStatus(st);
       liveStartPolling();
-    } catch (e) { toast(e.message, 5000); }
+    } catch (e) {
+      $('#liveNow').innerHTML = '<div class="live-empty"><div class="live-empty-icon">🎧</div><div>等待播放声音…</div><small>开始后，电脑里正在播放的对白会自动出现在这里。</small></div>';
+      toast(e.message, 5000);
+    }
   };
   $('#liveStop').onclick = async () => {
     try { liveSetStatus(await api('/api/live/stop', { method: 'POST', body: '{}' })); }
@@ -6735,7 +6753,6 @@ async function liveView() {
   };
   const syncLiveTarget = () => {
     const transcribe = $('#liveMode').value === 'transcribe';
-    if (transcribe) $('#liveBilingual').checked = false;
     const bilingual = $('#liveBilingual').checked;
     const wrap = $('#liveTargetWrap');
     const biwrap = $('#liveBilingualWrap');
@@ -7259,7 +7276,17 @@ function liveSettingsView() {
       $('#liveCfgBase').value = def[0];
       if (def[1]) $('#liveCfgModelName').value = def[1];
     }
+    syncProviderNote();
   };
+  // liveCfgEngine 的 onchange 在预览绑定循环里被赋成 bindPreview，
+  // 这里补回 MOSS/外部 ASR 配置区切换，避免两个 onchange 互相覆盖。
+  if ($('#liveCfgEngine')) {
+    const _prevEngineChange = $('#liveCfgEngine').onchange;
+    $('#liveCfgEngine').onchange = () => {
+      syncLiveAsrCfg();
+      if (_prevEngineChange) _prevEngineChange();
+    };
+  }
   $('#liveCfgSave').onclick = async () => {
     try {
       const asr = {
@@ -7315,7 +7342,7 @@ function liveSettingsView() {
 
 function settingsView() {
   stopJobPoll();
-  if ((state.settingsScope || 'live') === 'live') {
+  if ((state.settingsScope || 'project') === 'live') {
     liveSettingsView();
     return;
   }
@@ -7427,7 +7454,7 @@ function settingsView() {
             <input class="input" id="sXfApiSecret" type="password" value="${esc(tr.xfyun_api_secret || '')}"></div>
           <div class="field cred" data-cred="azure"><label>Azure 区域</label>
             <input class="input" id="sAzRegion" placeholder="eastasia" value="${esc(tr.azure_region || '')}"></div>
-          <div class="flex cred" data-cred="openai ollama baidu youdao tencent aliyun xfyun azure google deepl doubao qwen gemini deeplx" style="margin-top:2px">
+          <div class="flex cred" data-cred="mymemory google_free microsoft_free auto openai ollama baidu youdao tencent aliyun xfyun azure google deepl doubao qwen gemini deeplx" style="margin-top:2px">
             <button class="btn sm" id="sTestTr">测试翻译接口</button>
             <button class="btn sm" id="sAiCfg">AI 助手接口…</button>
             <span class="muted" id="trTestInfo" style="font-size:11.5px"></span>
@@ -7501,7 +7528,7 @@ function settingsView() {
             <div class="hint">自动：先快速检测视频语言，再按硬件挑最合适的模型
               （有显卡用 Whisper turbo；没显卡时中文用 SenseVoice，质量优先可上 FireRedASR2）。
               FireRedASR2 目前只有 CPU 版（sherpa 官方 2.x 未提供 CUDA 构建），约 1~2 倍速；
-              Dolphin 面向多语种/方言，英文很弱；这两个引擎的标点由标点模型（266MB）补上。</div>
+ Dolphin 面向多语种/方言，英文很弱；这两个引擎的标点由标点模型（281MB）补上。</div>
           </div>
           <div class="field" id="mossCfg" style="${['moss','external'].includes(asr.engine) ? '' : 'display:none'}">
             <div class="card" style="padding:12px 14px;background:#f8fbff">
@@ -7599,7 +7626,7 @@ function settingsView() {
               说话人识别（翻译更懂"谁在说话"）
             </label>
             <div class="hint">把不同人的对白分开，翻译时同一个人物的称呼、语气、他/她要保持一致。
-              首次会下载约 44MB 模型；20 分钟片子多花 10~30 秒。</div>
+              默认关闭；需要在模型管理里显式下载约 43MB 模型后开启，任务不会自动下载。20 分钟片子多花 10~30 秒。</div>
           </div>
           <div class="field" style="margin-top:10px">
             <label class="flex" style="font-size:13px">
@@ -7619,12 +7646,12 @@ function settingsView() {
           </div>
           <div class="hint" id="modelHint"></div>
           <div class="flex" style="margin-top:2px">
-            <button class="btn sm" id="sDownloadModel">下载该模型</button>
+<button class="btn sm" id="sDownloadModel">下载该模型</button>
             <button class="btn sm" id="sBasicModels">下载基础模型（语音+标点+说话人）</button>
           </div>
           <div class="field" style="margin-top:14px">
             <label>模型管理</label>
-            <div class="hint">安装包默认不内置模型。先点「下载基础模型」：
+<div class="hint">安装包已自带 Whisper tiny，可直接试用；其他模型需先下载。先点「下载基础模型」：
               SenseVoice + 标点 + 说话人，约 550MB，能跑通中文/英文基本识别和分轨。
               其他更高级的 ASR、Whisper 版本和 GPU 加速包，按需点下载即可。</div>
             <div id="asrPacks" class="pack-list"></div>
@@ -7696,8 +7723,8 @@ function settingsView() {
                      value="${Number((s.app && s.app.port) || 0)}" placeholder="0 = 自动">
             </div>
           </div>
-          <div class="hint">本版本不需要登录；默认只监听本机 127.0.0.1。
-            不要把端口直接暴露到公网；局域网/公网访问没有账号保护。</div>
+          <div class="hint">单机版不需要登录，也没有账号保护，因此只允许监听本机 127.0.0.1。
+            填 0.0.0.0 会在启动时被强制改回；需要局域网多用户请使用团队版。</div>
         </div>
 
         <div class="section-title" id="secSubtitle" style="margin-top:26px">字幕样式</div>
@@ -7888,7 +7915,7 @@ function settingsView() {
           <div class="hint" id="lamaStatus">检查中…</div>
           <div class="flex" style="margin-top:6px;gap:8px;flex-wrap:wrap">
             <button class="btn sm" id="sLama">下载模型（约 208MB）</button>
-            <button class="btn sm" id="sOrt">下载 GPU 加速包（约 405MB）</button>
+<button class="btn sm" id="sOrt">下载 GPU 加速包（约 1.6GB）</button>
           </div>
           <div class="hint" id="ortStatus"></div>
           <div class="hint">用 LaMa 生成式修复，把画面里的原字幕抹得更干净（复杂背景也不拖影）。
@@ -8250,9 +8277,9 @@ function settingsView() {
         $('#sOrt').textContent = '已安装';
         return;
       }
-      el.textContent = st.error ? `上次失败：${st.error}` : '检测到 NVIDIA 显卡，可下载 GPU 加速包（约 405MB）。';
+    el.textContent = st.error ? `上次失败：${st.error}` : '检测到 NVIDIA 显卡，可下载 GPU 加速包（约 1.6GB）。';
       $('#sOrt').disabled = false;
-      $('#sOrt').textContent = '下载 GPU 加速包（约 405MB）';
+    $('#sOrt').textContent = '下载 GPU 加速包（约 1.6GB）';
     } catch (e) { el.textContent = '无法获取状态'; }
   };
   if ($('#sOrt')) {
@@ -8344,7 +8371,7 @@ function settingsView() {
       readySet.add(k);
     }
     if (readySet.has(k)) {
-      $('#modelHint').textContent = '该模型已下载，可直接使用。';
+    $('#modelHint').textContent = '所选 Whisper 模型已下载，可直接使用（非 Whisper 引擎看下方模型管理）。';
       $('#sDownloadModel').disabled = true;
       $('#sDownloadModel').textContent = '已下载';
     } else {
@@ -8592,7 +8619,7 @@ function settingsView() {
         + (g.cancel_requested
           ? ' <span class="muted">（正在取消…）</span>'
           : ' <button class="btn sm" id="gpuCancel" style="margin-left:6px">取消下载</button>')
-        + ' <span class="muted">（约 1.2GB，可关掉这个页面，后台继续）</span>';
+        + ' <span class="muted">（约 1.8GB，可关掉这个页面，后台继续）</span>';
       if ($('#gpuCancel')) $('#gpuCancel').onclick = async () => {
         try {
           renderGpu(await api('/api/gpu-pack?action=cancel'));
@@ -8603,7 +8630,7 @@ function settingsView() {
     }
     el.innerHTML = (g.error ? `<span style="color:var(--red)">${esc(g.error)}</span><br>` : '')
       + '检测到 NVIDIA 显卡，但加速未启用（当前 CPU 识别，约慢 20 倍）'
-      + ' <button class="btn sm" id="gpuBtn" style="margin-left:6px">下载加速包 1.2GB</button>';
+        + ' <button class="btn sm" id="gpuBtn" style="margin-left:6px">下载加速包 1.8GB</button>';
     $('#gpuBtn').onclick = async () => {
       $('#gpuBtn').disabled = true;
       $('#gpuBtn').textContent = '开始下载…';
@@ -8936,7 +8963,7 @@ function downloadView() {
         <div class="field"><label>Cookie 文件（可选，通常不用填）</label>
           <input class="input" id="dlCookies" placeholder="例如 D:\\cookies\\bilibili.txt">
           <div class="hint">只有“登录才能看”的视频才需要。优先用右下角「浏览器 Cookie」直接读登录状态；
-            要手动导出时，Netscape 格式的 cookies.txt 见《在线视频下载-Cookie说明.txt》。
+ 要手动导出时，Netscape 格式的 cookies.txt 请参考项目 README 的「在线视频下载」说明。
             Cookie 等于登录凭证，只存本机、不要分享。</div>
         </div>
         <div class="field"><label class="flex" style="font-size:13px;margin-top:26px">

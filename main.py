@@ -89,8 +89,13 @@ def existing_instance() -> str | None:
         port = int(data.get("port") or 0)
         if not port:
             return None
-        with socket.create_connection(("127.0.0.1", port), timeout=0.8):
-            return f"http://127.0.0.1:{port}/"
+        # 不能只看端口能连上：残留的 instance.json 端口可能已经被别的程序
+        # 占用，直接把用户带到另一个应用。必须确认对端是本软件。
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.2) as r:
+            health = json.loads(r.read().decode("utf-8", "replace"))
+        if str(health.get("app") or "") != APP_NAME:
+            return None
+        return f"http://127.0.0.1:{port}/"
     except Exception:
         return None
     return None
@@ -146,6 +151,13 @@ def main() -> None:
         # 监听地址写错会让服务起不来，noconsole 打包下就是「双击没反应」，
         # 这里直接回退到本机地址并把设置改回来，保证软件一定能开。
         log.warning("监听地址无效（%r），已回退到 127.0.0.1", host)
+        save_settings({"app": {"host": "127.0.0.1"}})
+        settings = load_settings()
+    # 单机版没有账号/密码保护；监听 0.0.0.0 会把设置里的 API Key、
+    # 项目文件和本地执行能力暴露给整个局域网。单机模式强制只监听本机。
+    if bool(settings["app"].get("single_user", True)) and host not in (
+            "127.0.0.1", "localhost", "::1"):
+        log.warning("单机版不允许监听 %r，已强制回退到 127.0.0.1", host)
         save_settings({"app": {"host": "127.0.0.1"}})
         settings = load_settings()
     port = int(settings["app"].get("port") or 0) or find_free_port()

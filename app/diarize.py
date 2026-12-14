@@ -44,6 +44,14 @@ def download(progress: Optional[Callable[[float, str], None]] = None) -> Path:
     ensure_dir(d)
     if ready():
         return d
+    # 旧版本取消/崩溃可能留下 0 字节或半截文件；不能只看“文件存在”。
+    for _name in ("segmentation.onnx", "embedding.onnx"):
+        _f = d / _name
+        if _f.exists() and _f.stat().st_size <= 1_000_000:
+            try:
+                _f.unlink()
+            except OSError:
+                pass
     if progress:
         progress(0.02, "下载说话人模型")
     if not (d / "segmentation.onnx").exists():
@@ -65,6 +73,8 @@ def download(progress: Optional[Callable[[float, str], None]] = None) -> Path:
                     label="下载声纹模型")
     if progress:
         progress(1.0, "说话人模型就绪")
+    if not ready():
+        raise RuntimeError("说话人模型文件不完整，请重试下载")
     return d
 
 
@@ -120,8 +130,12 @@ def label_for(start: float, end: float, turns: List[Dict[str, object]],
             best, best_overlap = int(t["speaker"]), overlap
     if best is None or best_overlap < 0.05:
         return ""
-    if names and best in names:
-        return str(names[best])
+    if names:
+        # JSON 落库后字典键会变成字符串 "1"，这里两种都兼容。
+        if best in names:
+            return str(names[best])
+        if str(best) in names:
+            return str(names[str(best)])
     return chr(ord("A") + best) if best < 26 else f"S{best}"
 
 
