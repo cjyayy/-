@@ -1921,7 +1921,7 @@ function renderVideoList(vids) {
         else if (act === 'settings') videoSettingsDialog(v, state.cid);
         else if (act === 'run') runVideos(state.cid, [v.id]);
         else if (act === 'cancel') {
-          try { await api(`/api/projects/${v.id}/cancel`, { method: 'POST', body: '{}' }); toast('已取消'); openCollection(state.cid); }
+        try { await api(`/api/projects/${v.id}/cancel`, { method: 'POST', body: '{}' }); toast('已取消'); await loadProjects(); openCollection(state.cid); }
           catch (err) { toast(err.message); }
         } else if (act === 'del') {
           if (!confirm(`把这个视频从项目里移除？\n「${v.name}」的翻译表和成片会一起删掉。`)) return;
@@ -3319,6 +3319,8 @@ async function openVideoIntro(id) {
   setView('video');
   videoIntroView();
   renderSide();
+  // 取消/重跑后详情页会重新打开；同步刷新侧栏的项目状态
+  await loadProjects();
 }
 
 function videoIntroView() {
@@ -3598,6 +3600,8 @@ function jobView() {
     $('#btnCancel').onclick = async () => {
       await api(`/api/projects/${p.id}/cancel`, { method: 'POST', body: '{}' });
       toast('已取消');
+      await loadProjects();
+      await openVideoIntro(p.id);
     };
   }
 }

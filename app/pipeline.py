@@ -272,12 +272,26 @@ def enqueue(pid: str) -> bool:
             _REQUEUE.add(pid)
             return False
         _QUEUE.append(pid)
+        # 用户点了“开始/重跑/批量处理”本身就是一个“继续”的明确动作：
+        # 如果之前队列被暂停（或重启后保留了暂停标记），自动继续，避免
+        # 任务永远停在“排队中”。
+        resumed = False
+        if _PAUSED:
+            _PAUSED = False
+            resumed = True
+            try:
+                (CACHE_DIR / "queue_paused").unlink(missing_ok=True)
+            except Exception:
+                pass
     _STAGE[pid] = "prepare" if _staged else ""
     store.update_project(pid, status="queued", stage="排队中", progress=0.0,
                          message="排队等待中，轮到时自动开始", error=None)
     _ensure_workers()
     with _QUEUE_CV:
         _QUEUE_CV.notify_all()
+    if resumed:
+        with _QUEUE_CV_TR:
+            _QUEUE_CV_TR.notify_all()
     return True
 
 
