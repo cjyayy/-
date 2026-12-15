@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 APP_NAME = "字幕工坊"
-APP_VERSION = "1.27.14"
+APP_VERSION = "1.27.15"
 
 
 # ---------------------------------------------------------------- 路径

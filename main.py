@@ -102,9 +102,6 @@ def existing_instance() -> str | None:
 
 
 def main() -> None:
-    setup_logging()
-    log = logging.getLogger("main")
-
     if "--diarize-worker" in sys.argv:
         # 隐藏子进程入口：只跑说话人分离，绝不初始化 WebView/HTTP 服务。
         try:
@@ -116,8 +113,14 @@ def main() -> None:
             Path(out).write_text(json.dumps(turns, ensure_ascii=False), encoding="utf-8")
             return
         except Exception:
-            log.exception("说话人分离子进程失败")
+            # 注意：这里不能先 setup_logging()。主程序已经打开了 app.log，
+            # Windows 上子进程再打开同一个日志文件会 PermissionError 直接退出。
+            import traceback
+            traceback.print_exc()
             raise SystemExit(1)
+
+    setup_logging()
+    log = logging.getLogger("main")
 
     if "--live-overlay" in sys.argv:
         try:
