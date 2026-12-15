@@ -1207,13 +1207,14 @@ def _run(pid: str) -> None:
                 _gloss = {g["src"]: g["dst"] for g in store.get_glossary(pid) if g.get("src")}
                 fixed = corrector.refine(
                     src_items, "correct", glossary=_gloss,
-                    progress=lambda f, m: _progress(pid, 0.67 + f * 0.01, "识别结果校对", m))
+                    progress=lambda f, m: _progress(pid, 0.67 + f * 0.01, "识别结果校对", m),
+                    cancel=lambda: is_cancelled(pid))
                 for it in src_items:
                     t = (fixed.get(it["id"]) or "").strip()
                     if t and t != it["text"]:
                         cues[it["id"]]["source"] = t
-        except Exception:
-            pass
+        except Exception as exc:
+            log_error(f"识别结果校对失败，已跳过 pid={pid}", exc)
         _check_cancel(pid)
 
     if (_stage in ("", "prepare") and cues

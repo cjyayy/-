@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import html as _html
+import ipaddress
 import json
 import os
 import re
@@ -69,6 +70,32 @@ def to_traditional(text: str) -> str:
         return s
 
 
+def _is_loopback_url(url: str) -> bool:
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except Exception:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _urlopen(req, timeout: int):
+    """访问本机 Ollama 等服务时绕过系统 HTTP 代理。
+
+    Windows 上配置了代理（例如 127.0.0.1:10810）且没有 bypass 时，
+    urllib 会把 http://127.0.0.1:11434 也发给代理；代理再转 localhost
+    常常会卡住，表现为“纠错中 0/2636”永远不动。本机地址必须直连。
+    """
+    if _is_loopback_url(req.full_url):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def http_json(url: str, payload: Optional[dict] = None, headers: Optional[dict] = None,
               timeout: int = 60, method: Optional[str] = None) -> dict:
     data = None
@@ -78,7 +105,7 @@ def http_json(url: str, payload: Optional[dict] = None, headers: Optional[dict] 
         hdrs["Content-Type"] = "application/json"
     hdrs.update(headers or {})
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method or ("POST" if data else "GET"))
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _urlopen(req, timeout) as resp:
         raw = resp.read().decode("utf-8", "replace")
     try:
         return json.loads(raw)
@@ -90,7 +117,7 @@ def http_text(url: str, headers: Optional[dict] = None, timeout: int = 60) -> st
     hdrs = {"User-Agent": "SubStudio/1.0"}
     hdrs.update(headers or {})
     req = urllib.request.Request(url, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _urlopen(req, timeout) as resp:
         return resp.read().decode("utf-8", "replace")
 
 
@@ -856,30 +883,40 @@ class OpenAICompatTranslator(BaseTranslator):
         return out
 
     def refine(self, items: List[dict], mode: str, progress=None,
-               glossary: Optional[Dict[str, str]] = None) -> Dict[int, str]:
+               glossary: Optional[Dict[str, str]] = None, cancel=None) -> Dict[int, str]:
         """用 LLM 对文本做纠错(mode='correct')或润色(mode='polish')。"""
         out: Dict[int, str] = {}
         total = max(1, len(items))
         label = "纠错" if mode == "correct" else "润色"
         chunks = [list(items[i:i + 8]) for i in range(0, len(items), 8)]
+        done = 0
         if self.concurrency <= 1 or len(chunks) <= 1:
             for start, chunk in enumerate(chunks):
+                if cancel and cancel():
+                    break
                 got = self._refine_request(chunk, mode, glossary)
                 out.update(got)
+                done += len(chunk)
                 if progress:
-                    progress(min(0.99, len(out) / total), f"{label}中 {len(out)}/{total}")
+                    progress(min(0.99, done / total), f"{label}中 {done}/{total}")
             return out
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         with ThreadPoolExecutor(max_workers=self.concurrency) as pool:
             futures = [pool.submit(self._refine_request, c, mode, glossary) for c in chunks]
+            sizes = {fut: len(c) for fut, c in zip(futures, chunks)}
             for fut in as_completed(futures):
+                if cancel and cancel():
+                    for f in futures:
+                        f.cancel()
+                    break
+                done += sizes.get(fut, 0)
                 try:
                     out.update(fut.result())
                 except Exception:
-                    continue
+                    pass
                 if progress:
-                    progress(min(0.99, len(out) / total), f"{label}中 {len(out)}/{total}")
+                    progress(min(0.99, done / total), f"{label}中 {done}/{total}")
         return out
 
     def _refine_request(self, chunk: List[dict], mode: str,
@@ -998,6 +1035,12 @@ class OllamaTranslator(OpenAICompatTranslator):
             raise RuntimeError("本地 Ollama 没跑起来：请确认已安装 Ollama，或手动打开它。")
         return super().translate(items, src, dst, glossary, progress)
 
+    def refine(self, items, mode, progress=None, glossary=None, cancel=None):
+        # 纠错/润色同样依赖 Ollama；不能像普通 HTTP 服务一样假设它已经启动。
+        if not self.ensure_running(timeout=20):
+            raise RuntimeError("本地 Ollama 没跑起来：请确认已安装 Ollama，或手动打开它。")
+        return super().refine(items, mode, progress, glossary, cancel)
+
 
 
 # ---------------------------------------------------------------- 云厂商翻译
@@ -1025,7 +1068,7 @@ def _http_json(method: str, url: str, *, params=None, json_body=None,
         hdrs.setdefault("Content-Type", "application/json; charset=utf-8")
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _urlopen(req, timeout) as r:
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", "replace")[:300]
@@ -1043,7 +1086,7 @@ def _http_form(url: str, data: dict, headers=None, timeout: int = 30) -> dict:
     body = urllib.parse.urlencode(data, doseq=True).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _urlopen(req, timeout) as r:
             raw = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         text = exc.read().decode("utf-8", "replace")[:300]

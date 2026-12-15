@@ -13,6 +13,7 @@ import time
 import ctypes
 import tkinter as tk
 import urllib.request
+from .translate import _urlopen
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -21,7 +22,7 @@ from .common import DATA_DIR, load_settings
 
 def _api(port: int, path: str) -> Optional[Dict[str, Any]]:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3) as r:
+        with _urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}"), 3) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
         return None

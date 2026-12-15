@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from .translate import _urlopen
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -70,7 +71,7 @@ class Client:
         if self.token:
             req.add_header("X-Auth-Token", self.token)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _urlopen(req, timeout) as r:
                 raw = r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             raw = exc.read().decode("utf-8", "replace")
