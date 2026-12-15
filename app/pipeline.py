@@ -260,6 +260,7 @@ def enqueue_translate(pid: str) -> None:
 
 def enqueue(pid: str) -> bool:
     """把项目排进队列（已经在队列/正在跑就返回 False）。"""
+    global _PAUSED
     _CANCEL.discard(pid)          # 上次取消过，重跑时要清掉标记
     try:
         _staged = bool(load_settings()["app"].get("staged", True))
