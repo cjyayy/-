@@ -2,6 +2,12 @@
 """说话人分离：谁在什么时候说话（sherpa-onnx 的 pyannote 分割 + 声纹聚类）。"""
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
 import wave
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -98,7 +104,11 @@ def _engine(device: str = "cpu"):
     return _SD
 
 
-def diarize(wav: str | Path) -> List[Dict[str, object]]:
+class DiarizeCancelled(Exception):
+    pass
+
+
+def _diarize_local(wav: str | Path) -> List[Dict[str, object]]:
     """返回 [{start, end, speaker}]，speaker 是 0 起的聚类编号。"""
     if not ready():
         return []
@@ -118,6 +128,68 @@ def diarize(wav: str | Path) -> List[Dict[str, object]]:
         out.append({"start": round(float(s.start), 3), "end": round(float(s.end), 3),
                     "speaker": int(s.speaker)})
     return out
+
+
+def diarize(wav: str | Path, cancel: Optional[Callable[[], bool]] = None) -> List[Dict[str, object]]:
+    """在独立子进程里做说话人分离。
+
+    sherpa-onnx 的分割推理会长时间占用 GIL；直接在当前进程调用会让
+    WinForms/HTTP 线程抢不到 GIL，整个窗口表现为“未响应”。放在独立
+    进程里运行，界面仍能响应和取消。
+    """
+    if os.environ.get("SUBSTUDIO_DIARIZE_WORKER") == "1" or not ready():
+        return _diarize_local(wav)
+    cache = Path(common.DATA_DIR) / "cache"
+    ensure_dir(cache)
+    fd, out = tempfile.mkstemp(prefix="diar-", suffix=".json", dir=str(cache))
+    os.close(fd)
+    err = out + ".err"
+    errf = open(err, "wb")
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--diarize-worker", str(wav), out]
+    else:
+        cmd = [sys.executable, str(Path(__file__).resolve().parent.parent / "main.py"),
+               "--diarize-worker", str(wav), out]
+    env = os.environ.copy()
+    env["SUBSTUDIO_DIARIZE_WORKER"] = "1"
+    proc = None
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errf,
+                                env=env,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        while proc.poll() is None:
+            if cancel and cancel():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
+                raise DiarizeCancelled()
+            time.sleep(0.25)
+        errf.close()
+        if proc.returncode != 0:
+            msg = ""
+            try:
+                msg = Path(err).read_text(encoding="utf-8", errors="replace")[-800:]
+            except Exception:
+                pass
+            raise RuntimeError("说话人分离子进程失败：" + (msg or str(proc.returncode)))
+        return json.loads(Path(out).read_text(encoding="utf-8"))
+    finally:
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+        except Exception:
+            pass
+        try:
+            errf.close()
+        except Exception:
+            pass
+        for p in (out, err):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
 
 
 def label_for(start: float, end: float, turns: List[Dict[str, object]],

@@ -105,6 +105,20 @@ def main() -> None:
     setup_logging()
     log = logging.getLogger("main")
 
+    if "--diarize-worker" in sys.argv:
+        # 隐藏子进程入口：只跑说话人分离，绝不初始化 WebView/HTTP 服务。
+        try:
+            i = sys.argv.index("--diarize-worker")
+            wav, out = sys.argv[i + 1], sys.argv[i + 2]
+            os.environ["SUBSTUDIO_DIARIZE_WORKER"] = "1"
+            from app.diarize import diarize
+            turns = diarize(wav)
+            Path(out).write_text(json.dumps(turns, ensure_ascii=False), encoding="utf-8")
+            return
+        except Exception:
+            log.exception("说话人分离子进程失败")
+            raise SystemExit(1)
+
     if "--live-overlay" in sys.argv:
         try:
             i = sys.argv.index("--live-overlay")

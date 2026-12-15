@@ -1153,16 +1153,18 @@ def _run(pid: str) -> None:
                 else:
                     _check_cancel(pid)
                     _progress(pid, 0.645, "说话人分离")
-                    turns = diarize.diarize(wav)
+                    turns = diarize.diarize(wav, cancel=lambda: is_cancelled(pid))
                     if turns:
                         layout["speaker_turns"] = turns
                         layout["speaker_names"] = diarize.name_map(turns)
                         store.update_project(pid, layout=layout)
                         _progress(pid, 0.655, f"识别出 {len(set(t['speaker'] for t in turns))} 个说话人")
+        except diarize.DiarizeCancelled:
+            raise CancelledError()
         except CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            log_error(f"说话人分离失败，已跳过 pid={pid}", exc)
         if _scene_fut is not None:
             try:
                 _scene_fut.join(timeout=120)
