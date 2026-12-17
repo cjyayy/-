@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """本地 HTTP 服务 + JSON API。前端是纯静态页面，用浏览器打开。"""
 from __future__ import annotations
 
@@ -421,7 +421,7 @@ def _busy_jobs() -> int:
     n = 0
     try:
         for p in store.list_videos_all() if hasattr(store, "list_videos_all") else []:
-            if p.get("status") in ("running", "queued", "translating", "rendering"):
+            if p.get("status") in ("running", "queued", "translating", "rendering", "pausing", "paused"):
                 n += 1
     except Exception:
         n = 0
@@ -430,7 +430,7 @@ def _busy_jobs() -> int:
             with store._conn() as c:
                 row = c.execute(
                     "SELECT COUNT(*) FROM projects WHERE status IN "
-                    "('running','queued','translating','rendering')").fetchone()
+                    "('running','queued','translating','rendering','pausing','paused')").fetchone()
                 n = int(row[0] if row else 0)
         except Exception:
             n = 0
@@ -1874,7 +1874,7 @@ class Handler(BaseHTTPRequestHandler):
                 active = []
                 for _p in store.list_projects(1000):
                     _st = str(_p.get("status") or "")
-                    if _st in ("running", "queued", "translating", "rendering"):
+                    if _st in ("running", "queued", "translating", "rendering", "pausing", "paused"):
                         active.append(_p["id"])
                         try:
                             pipeline.cancel(_p["id"])
@@ -1888,7 +1888,7 @@ class Handler(BaseHTTPRequestHandler):
                     for _pid in active:
                         try:
                             _st = str((store.get_project(_pid) or {}).get("status") or "")
-                            if _st in ("running", "queued", "translating", "rendering"):
+                            if _st in ("running", "queued", "translating", "rendering", "pausing", "paused"):
                                 still = True
                                 break
                         except Exception:
@@ -2252,7 +2252,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 for v in vids:
                     if pipeline.is_busy(v["id"]) or str(v.get("status") or "") in (
-                            "running", "queued", "translating", "rendering"):
+                            "running", "queued", "translating", "rendering", "pausing", "paused"):
                         _skip(v, "正在处理中")
                         continue
                     if not int(v.get("seg_count") or 0):
@@ -2266,7 +2266,7 @@ class Handler(BaseHTTPRequestHandler):
                 todo: List[str] = []
                 for v in vids:
                     if pipeline.is_busy(v["id"]) or str(v.get("status") or "") in (
-                            "running", "queued", "translating", "rendering"):
+                            "running", "queued", "translating", "rendering", "pausing", "paused"):
                         _skip(v, "正在处理中")
                     elif not int(v.get("seg_count") or 0):
                         _skip(v, "还没处理，没有字幕，不能导出")
@@ -2311,7 +2311,7 @@ class Handler(BaseHTTPRequestHandler):
             if op == "regenerate":
                 for v in vids:
                     if pipeline.is_busy(v["id"]) or str(v.get("status") or "") in (
-                            "running", "queued", "translating", "rendering"):
+                            "running", "queued", "translating", "rendering", "pausing", "paused"):
                         _skip(v, "正在处理中")
                         continue
                     try:
@@ -2396,7 +2396,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err("项目不存在", 404)
             ids = body.get("ids")
             vids = store.list_videos(cid)
-            active_status = ("running", "queued", "translating", "rendering")
+            active_status = ("running", "queued", "translating", "rendering", "pausing", "paused")
             if isinstance(ids, list) and ids:
                 want = set(str(x) for x in ids)
                 vids = [v for v in vids if v["id"] in want]
@@ -2749,7 +2749,7 @@ class Handler(BaseHTTPRequestHandler):
                     time.sleep(0.1)
                 proj = store.get_project(pid) or proj
             if pipeline.is_busy(pid) or str(proj.get("status") or "") in (
-                    "running", "queued", "translating", "rendering"):
+                    "running", "queued", "translating", "rendering", "pausing", "paused"):
                 return self._err("这个项目正在处理中，等它结束（或先取消）再重新生成", 409)
             keep_source = bool(body.get("keep_source"))
             force = bool(body.get("force"))
@@ -2804,6 +2804,20 @@ class Handler(BaseHTTPRequestHandler):
         if action == "cancel":
             pipeline.cancel(pid)
             return self._json({"ok": True})
+
+        if action == "pause":
+            ok, msg = pipeline.pause_project(pid)
+            if not ok:
+                return self._err(msg, 409)
+            return self._json({"ok": True, "message": msg,
+                               "project": store.get_project(pid)})
+
+        if action == "resume":
+            ok, msg = pipeline.resume_project(pid)
+            if not ok:
+                return self._err(msg, 409)
+            return self._json({"ok": True, "message": msg,
+                               "project": store.get_project(pid)})
 
         if action == "import-subtitle":
             if not self._require_local():
@@ -3120,7 +3134,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if action == "retranslate":
             if pipeline.is_busy(pid) or str(proj.get("status") or "") in (
-                    "running", "queued", "translating", "rendering"):
+                    "running", "queued", "translating", "rendering", "pausing", "paused"):
                 return self._err("这个项目正在处理中，等它结束（或先取消）再重新翻译", 409)
             ids = body.get("ids")
             if ids is not None:
@@ -3524,3 +3538,5 @@ def serve(port: int = 0) -> ThreadingHTTPServer:
     httpd = _ExclusiveHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     return httpd
+
+

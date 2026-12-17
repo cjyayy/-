@@ -464,7 +464,7 @@ def recover_stale_jobs() -> int:
     with _lock, _conn() as c:
         rows = c.execute(
             "SELECT id, status FROM projects WHERE status IN "
-            "('created','queued','running','rendering','translating')"
+            "('created','queued','running','rendering','translating','paused','pausing')"
         ).fetchall()
         for r in rows:
             pid = r["id"]

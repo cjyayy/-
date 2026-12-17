@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import ctypes
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,6 +34,9 @@ _HANDOFF: set = set()           # 已把棒子交给翻译队列的 pid（prepar
 _REQUEUE: set = set()           # 正在收尾、但用户已经点了"重跑"的 pid（收尾完自动重排）
 _QUEUE_CV_TR = threading.Condition()
 _EXITING = False                # 程序正在退出：worker 不要再把 failed 覆盖回 review
+_PAUSE: Dict[str, threading.Event] = {}
+_PAUSE_INFO: Dict[str, Dict[str, Any]] = {}
+_PAUSE_LOCK = threading.Lock()
 CACHE_DIR = DATA_DIR / "cache"
 
 
@@ -141,6 +146,7 @@ def _ensure_workers() -> None:
 
 
 def _finish(pid: str) -> None:
+    _clear_pause(pid)
     with _QUEUE_CV:
         _ACTIVE.pop(pid, None)
         ev = _DONE_EVENTS.pop(pid, None)
@@ -258,9 +264,11 @@ def enqueue_translate(pid: str) -> None:
         _QUEUE_CV_TR.notify_all()
 
 
-def enqueue(pid: str) -> bool:
+def enqueue(pid: str, auto_resume: bool = True) -> bool:
     """把项目排进队列（已经在队列/正在跑就返回 False）。"""
     global _PAUSED
+    # 用户重新发起任务时，旧的暂停事件不能残留，否则 worker 一启动就又被停住。
+    _clear_pause(pid)
     _CANCEL.discard(pid)          # 上次取消过，重跑时要清掉标记
     try:
         _staged = bool(load_settings()["app"].get("staged", True))
@@ -277,7 +285,7 @@ def enqueue(pid: str) -> bool:
         # 如果之前队列被暂停（或重启后保留了暂停标记），自动继续，避免
         # 任务永远停在“排队中”。
         resumed = False
-        if _PAUSED:
+        if _PAUSED and auto_resume:
             _PAUSED = False
             resumed = True
             try:
@@ -340,7 +348,8 @@ def queue_snapshot() -> Dict[str, Any]:
         p = store.get_project(pid) or {}
         if p.get("status") == "cancelled":
             continue
-        items.append({"id": pid, "name": p.get("name") or pid, "status": "running",
+        item_status = "paused" if p.get("status") in ("paused", "pausing") else "running"
+        items.append({"id": pid, "name": p.get("name") or pid, "status": item_status,
                       "position": 0, "progress": float(p.get("progress") or 0.0),
                       "stage": p.get("stage") or "", "message": p.get("message") or ""})
     return {"paused": paused, "parallel": _parallelism(),
@@ -435,6 +444,122 @@ def is_cancelled(pid: str) -> bool:
     return pid in _CANCEL
 
 
+def _clear_pause(pid: str) -> None:
+    with _PAUSE_LOCK:
+        ev = _PAUSE.pop(pid, None)
+        _PAUSE_INFO.pop(pid, None)
+    if ev is not None:
+        ev.clear()
+
+
+def pause_requested(pid: str) -> bool:
+    with _PAUSE_LOCK:
+        ev = _PAUSE.get(pid)
+        return bool(ev and ev.is_set())
+
+
+def pause_project(pid: str) -> tuple[bool, str]:
+    """暂停一个视频：排队中的直接暂停，正在跑的请求在安全检查点停住。"""
+    proj = store.get_project(pid) or {}
+    if not proj:
+        return False, "项目不存在"
+    st = str(proj.get("status") or "")
+    if st in ("review", "done", "failed", "cancelled"):
+        return False, "任务已经结束，不能暂停"
+    with _PAUSE_LOCK:
+        old = _PAUSE.get(pid)
+        if old is not None and old.is_set():
+            return True, "任务已暂停"
+        # 排队中的直接移出队列；正在运行/翻译中的置暂停事件。
+        with _QUEUE_CV:
+            queued = pid in _QUEUE
+            if queued:
+                _QUEUE.remove(pid)
+        with _QUEUE_CV_TR:
+            tr_queued = pid in _TR_QUEUE
+            if pid in _TR_QUEUE:
+                _TR_QUEUE.remove(pid)
+                queued = True
+        prev = st if st in ("rendering", "translating") else "running"
+        ev = threading.Event()
+        _PAUSE[pid] = ev
+        _PAUSE_INFO[pid] = {"queued": queued, "prev": prev,
+                            "tr_queued": tr_queued}
+        if not queued:
+            # 先写 pausing 再置事件，避免 worker 抢先写成 paused 后又被这里覆盖；
+            # 全程持锁，避免 resume 在“已登记但未置位”的瞬间清空事件。
+            store.update_project(pid, status="pausing",
+                                 message="暂停请求已收到，当前阶段结束后暂停")
+            ev.set()
+        else:
+            ev.set()
+            store.update_project(pid, status="paused", stage="已暂停",
+                                 message="处理已暂停，点击继续")
+            return True, "已暂停排队"
+    return True, "正在暂停，当前阶段结束后停住"
+
+
+def resume_project(pid: str) -> tuple[bool, str]:
+    proj = store.get_project(pid) or {}
+    if not proj:
+        return False, "项目不存在"
+    if str(proj.get("status") or "") in ("review", "done", "failed", "cancelled"):
+        _clear_pause(pid)
+        return False, "任务已经结束，不能继续"
+    with _PAUSE_LOCK:
+        ev = _PAUSE.get(pid)
+        info = dict(_PAUSE_INFO.get(pid) or {})
+        if ev is None:
+            return False, "任务没有暂停"
+        ev.clear()
+        queued = bool(info.get("queued"))
+        tr_queued = bool(info.get("tr_queued"))
+        prev = str(info.get("prev") or "running")
+        if queued:
+            _PAUSE.pop(pid, None)
+            _PAUSE_INFO.pop(pid, None)
+    if queued:
+        store.update_project(pid, status="queued", stage="排队中",
+                             message="已继续，等待处理", error=None)
+        if tr_queued:
+            enqueue_translate(pid)
+        else:
+            enqueue(pid, auto_resume=False)
+        return True, "已继续"
+    store.update_project(pid, status=prev, message="继续处理",
+                         error=None)
+    return True, "已继续"
+
+
+def wait_if_paused(pid: str) -> None:
+    """在安全检查点等待暂停事件；取消时抛出 CancelledError。"""
+    with _PAUSE_LOCK:
+        ev = _PAUSE.get(pid)
+        info = dict(_PAUSE_INFO.get(pid) or {})
+    if ev is None or not ev.is_set() or info.get("queued"):
+        return
+    store.update_project(pid, status="paused", message="处理已暂停，点击继续")
+    while ev.is_set():
+        if pid in _CANCEL:
+            raise CancelledError()
+        ev.wait(timeout=0.25)
+    if pid in _CANCEL:
+        raise CancelledError()
+    store.update_project(pid, status=str(info.get("prev") or "running"),
+                         message="继续处理")
+
+
+def _suspend_process(proc, suspend: bool) -> bool:
+    try:
+        if os.name != "nt":
+            return False
+        fn = getattr(ctypes.windll.ntdll,
+                     "NtSuspendProcess" if suspend else "NtResumeProcess")
+        return int(fn(ctypes.c_void_p(int(proc._handle)))) == 0
+    except Exception:
+        return False
+
+
 def cancel(pid: str) -> None:
     # 已经跑完（待审核/已完成/失败）的项目就别再改成「已取消」了：
     # 用户点取消时任务可能刚好结束，状态翻车会让人以为字幕丢了
@@ -442,6 +567,7 @@ def cancel(pid: str) -> None:
     if proj.get("status") in ("review", "done", "failed", "cancelled"):
         return
     _CANCEL.add(pid)
+    _clear_pause(pid)
     _REQUEUE.discard(pid)
     remove_from_queue(pid)
     orphan_handoff = False
@@ -462,6 +588,7 @@ def cancel(pid: str) -> None:
 
 
 def _progress(pid: str, frac: float, stage: str, message: str = "") -> None:
+    wait_if_paused(pid)
     with _lock:
         RUNNING.setdefault(pid, {})
         RUNNING[pid].update({"progress": frac, "stage": stage, "message": message})
@@ -859,6 +986,7 @@ def _run(pid: str) -> None:
 
     if is_cancelled(pid):
         raise CancelledError()
+    wait_if_paused(pid)
     store.update_project(pid, status="running", error=None)
     _progress(pid, 0.02, "读取视频信息")
     info = probe_media(video)
@@ -1153,7 +1281,10 @@ def _run(pid: str) -> None:
                 else:
                     _check_cancel(pid)
                     _progress(pid, 0.645, "说话人分离")
-                    turns = diarize.diarize(wav, cancel=lambda: is_cancelled(pid))
+                    turns = diarize.diarize(
+                        wav, cancel=lambda: is_cancelled(pid),
+                        pause=lambda: pause_requested(pid),
+                        wait=lambda: wait_if_paused(pid))
                     if turns:
                         layout["speaker_turns"] = turns
                         layout["speaker_names"] = diarize.name_map(turns)
@@ -1931,6 +2062,7 @@ def render(pid: str, progress=None, burn_original: Optional[bool] = None) -> Dic
         prog_drainer = threading.Thread(target=_drain_progress, daemon=True)
         prog_drainer.start()
         started = time.time()
+        child_suspended = False
         while proc.poll() is None:
             if is_cancelled(pid):
                 proc.kill()
@@ -1941,6 +2073,16 @@ def render(pid: str, progress=None, burn_original: Optional[bool] = None) -> Dic
                 out.unlink(missing_ok=True)      # 别留半成品占磁盘
                 _abort_if_deleted(pid, pdir)     # 项目被删了就把目录一起收掉
                 raise CancelledError()
+            if pause_requested(pid):
+                if not child_suspended:
+                    child_suspended = _suspend_process(proc, True)
+                try:
+                    wait_if_paused(pid)
+                finally:
+                    if child_suspended:
+                        _suspend_process(proc, False)
+                        child_suspended = False
+                continue
             if progress and dur > 0:
                 if done_sec["v"] > 0:
                     frac = min(0.98, 0.02 + 0.96 * done_sec["v"] / dur)

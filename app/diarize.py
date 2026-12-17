@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ctypes
 import os
 import subprocess
 import sys
@@ -130,7 +131,20 @@ def _diarize_local(wav: str | Path) -> List[Dict[str, object]]:
     return out
 
 
-def diarize(wav: str | Path, cancel: Optional[Callable[[], bool]] = None) -> List[Dict[str, object]]:
+def _suspend(proc, suspend: bool) -> bool:
+    try:
+        if os.name != "nt":
+            return False
+        fn = getattr(ctypes.windll.ntdll,
+                     "NtSuspendProcess" if suspend else "NtResumeProcess")
+        return int(fn(ctypes.c_void_p(int(proc._handle)))) == 0
+    except Exception:
+        return False
+
+
+def diarize(wav: str | Path, cancel: Optional[Callable[[], bool]] = None,
+            pause: Optional[Callable[[], bool]] = None,
+            wait: Optional[Callable[[], None]] = None) -> List[Dict[str, object]]:
     """在独立子进程里做说话人分离。
 
     sherpa-onnx 的分割推理会长时间占用 GIL；直接在当前进程调用会让
@@ -157,6 +171,7 @@ def diarize(wav: str | Path, cancel: Optional[Callable[[], bool]] = None) -> Lis
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errf,
                                 env=env,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        suspended = False
         while proc.poll() is None:
             if cancel and cancel():
                 proc.terminate()
@@ -165,6 +180,17 @@ def diarize(wav: str | Path, cancel: Optional[Callable[[], bool]] = None) -> Lis
                 except Exception:
                     proc.kill()
                 raise DiarizeCancelled()
+            if pause and pause():
+                if not suspended:
+                    suspended = _suspend(proc, True)
+                try:
+                    if wait:
+                        wait()
+                finally:
+                    if suspended:
+                        _suspend(proc, False)
+                        suspended = False
+                continue
             time.sleep(0.25)
         errf.close()
         if proc.returncode != 0:

@@ -1665,7 +1665,7 @@ function collVideoStatus(v) {
   return ({
     running: '处理中', queued: '排队中', review: '待审核', done: '已完成',
     failed: '失败', cancelled: '已取消', rendering: '渲染中', created: '待处理',
-    translating: '翻译中',
+    translating: '翻译中', paused: '已暂停', pausing: '正在暂停',
   })[v.status] || v.status;
 }
 
@@ -1885,7 +1885,8 @@ function renderVideoList(vids) {
   vids.forEach(v => {
     const row = document.createElement('div');
     const st = v.status || 'created';
-    const running = ['running', 'queued', 'rendering', 'translating'].includes(st);
+    const paused = ['paused', 'pausing'].includes(st);
+    const running = ['running', 'queued', 'rendering', 'translating', 'paused', 'pausing'].includes(st);
     const finished = ['review', 'done'].includes(st);
     const exported = !!v.exported;
     const canOpenReview = finished || exported;
@@ -1905,7 +1906,10 @@ function renderVideoList(vids) {
       </div>
       <span class="chip ${exported || st === 'done' ? 'ok' : st === 'failed' ? 'bad' : ''}">${exported && !running ? '已导出' : collVideoStatus(v)}</span>
       <div class="vacts">
-        ${running ? `<button class="btn sm" data-act="cancel">取消</button>` :
+        ${paused ? `<button class="btn sm" data-act="resume">继续</button>
+                   <button class="btn sm" data-act="cancel">取消</button>` :
+          running ? `<button class="btn sm" data-act="pause">暂停</button>
+                     <button class="btn sm" data-act="cancel">取消</button>` :
           `<button class="btn sm" data-act="run">${st === 'created' ? '开始' : '重跑'}</button>`}
         <button class="btn sm" data-act="detail">详情</button>
         <button class="btn sm" data-act="settings">设置</button>
@@ -1920,6 +1924,14 @@ function renderVideoList(vids) {
         else if (act === 'open') openProject(v.id);
         else if (act === 'settings') videoSettingsDialog(v, state.cid);
         else if (act === 'run') runVideos(state.cid, [v.id]);
+        else if (act === 'pause' || act === 'resume') {
+          try {
+            await api(`/api/projects/${v.id}/${act}`, { method: 'POST', body: '{}' });
+            toast(act === 'pause' ? '暂停请求已发送' : '已继续');
+            await loadProjects();
+            openCollection(state.cid);
+          } catch (err) { toast(err.message); }
+        }
         else if (act === 'cancel') {
         try { await api(`/api/projects/${v.id}/cancel`, { method: 'POST', body: '{}' }); toast('已取消'); await loadProjects(); openCollection(state.cid); }
           catch (err) { toast(err.message); }
@@ -2015,7 +2027,7 @@ function startCollPoll(cid) {
       if (state.view === 'collection') collectionView();
       updateVideoProgress(r.videos || []);
       const busy = (r.videos || []).some(
-        v => ['running', 'queued', 'rendering', 'translating'].includes(v.status));
+        v => ['running', 'queued', 'rendering', 'translating', 'paused', 'pausing'].includes(v.status));
       // 侧栏/首页只在忙碌状态变化时刷新，别每 1.5 秒拉一次 169KB 的项目列表
       if (state.collBusy !== busy) {
         state.collBusy = busy;
@@ -2580,15 +2592,18 @@ async function renderQueue() {
   el.dataset.sig = sig;
   const rows = items.map((it, i) => {
     const running = it.status === 'running';
+    const paused = it.status === 'paused' || it.status === 'pausing';
     const pct = Math.max(0, Math.min(100, Math.round((it.progress || 0) * 100)));
-    return `<div class="q-row${running ? ' running' : ''}" data-id="${it.id}">
-      <span class="q-pos">${running ? '<span class="spin"></span>' : (i + 1)}</span>
+    const active = running || paused;
+    return `<div class="q-row${active ? ' running' : ''}" data-id="${it.id}">
+      <span class="q-pos">${paused ? '⏸' : running ? '<span class="spin"></span>' : (i + 1)}</span>
       <span class="q-name" title="${esc(it.name)}">${esc(it.name)}</span>
-      <span class="q-stage muted">${esc(running ? (it.stage || '处理中') : '排队中')}</span>
-      <span class="q-bar"><i style="width:${running ? pct : 0}%"></i></span>
-      <span class="q-pct mono muted">${running ? pct + '%' : ''}</span>
+      <span class="q-stage muted">${esc(active ? (it.stage || (paused ? '已暂停' : '处理中')) : '排队中')}</span>
+      <span class="q-bar"><i style="width:${active ? pct : 0}%"></i></span>
+      <span class="q-pct mono muted">${active ? pct + '%' : ''}</span>
       <span class="q-actions">
-        ${running ? '' : `<button class="btn sm" data-act="front" title="排到最前面">置顶</button>
+        ${active ? `<button class="btn sm" data-act="${paused ? 'resume' : 'pause'}">${paused ? '继续' : '暂停'}</button>` :
+          `<button class="btn sm" data-act="front" title="排到最前面">置顶</button>
                           <button class="btn sm" data-act="up" title="上移一位">↑</button>`}
         <button class="btn sm ghost" data-act="cancel">取消</button>
       </span>
@@ -2621,7 +2636,10 @@ async function renderQueue() {
       const act = btn.dataset.act;
       btn.disabled = true;
       try {
-        if (act === 'cancel') {
+        if (act === 'pause' || act === 'resume') {
+          await api(`/api/projects/${id}/${act}`, { method: 'POST', body: '{}' });
+          await loadProjects();
+        } else if (act === 'cancel') {
           await api(`/api/projects/${id}/cancel`, { method: 'POST', body: '{}' });
           await loadProjects();
         } else {
@@ -3328,7 +3346,8 @@ function videoIntroView() {
   if (!d || !d.project) return homeView();
   const p = d.project;
   const st = p.status || 'created';
-  const busy = ['running', 'queued', 'translating', 'rendering'].includes(st);
+  const paused = ['paused', 'pausing'].includes(st);
+  const busy = ['running', 'queued', 'translating', 'rendering', 'paused', 'pausing'].includes(st);
   const finished = ['review', 'done'].includes(st);
   const failed = st === 'failed';
   const cancelled = st === 'cancelled';
@@ -3356,6 +3375,8 @@ function videoIntroView() {
         ${failed && p.error ? `<div style="margin-top:16px;padding:12px;background:var(--red-weak);border-radius:10px;color:#8c2b2e;font-size:12.5px">${esc(p.error)}</div>` : ''}
 
         <div class="flex" style="gap:10px;margin-top:26px;flex-wrap:wrap">
+          ${busy ? (paused ? `<button class="btn" id="viResume">继续处理</button>`
+                           : `<button class="btn" id="viPause">暂停处理</button>`) : ''}
           ${busy ? `<button class="btn" id="viCancel">取消处理</button>` : ''}
           ${finished ? `<button class="btn primary" id="viReview">打开字幕 / 审核</button>` : ''}
           ${!finished && !busy ? `<button class="btn primary" id="viStart">${failed || cancelled ? '重新处理' : '开始处理'}</button>` : ''}
@@ -3385,6 +3406,16 @@ function videoIntroView() {
       openVideoIntro(p.id);
     } catch (e) { toast(e.message, 5000); }
   };
+  const viToggle = async (act) => {
+    try {
+      const r = await api(`/api/projects/${p.id}/${act}`, { method: 'POST', body: '{}' });
+      toast(r.message || (act === 'pause' ? '已请求暂停' : '已继续'), 3000);
+      await loadProjects();
+      await openVideoIntro(p.id);
+    } catch (e) { toast(e.message, 5000); }
+  };
+  if ($('#viPause')) $('#viPause').onclick = () => viToggle('pause');
+  if ($('#viResume')) $('#viResume').onclick = () => viToggle('resume');
 }
 
 async function openProject(id) {
@@ -3410,7 +3441,7 @@ async function openProject(id) {
   state.jobId = null;
   const p = data.project;
   if (!p) return;
-  if (['created', 'running', 'rendering', 'queued', 'translating'].includes(p.status)) {
+  if (['created', 'running', 'rendering', 'queued', 'translating', 'paused', 'pausing'].includes(p.status)) {
     setView('job'); jobView();
     pollJob(id, gen);
   } else if (p.status === 'failed' && !(data.segments || []).length) {
@@ -3507,6 +3538,7 @@ function jobView() {
   const failed = p.status === 'failed';
   const cancelled = p.status === 'cancelled';
   const queued = p.status === 'queued';
+  const paused = ['paused', 'pausing'].includes(p.status);
   const cur = p.progress || 0;
 
   // 进度条与已用/预计时间：以前只有一个百分比，长任务看不出「还要多久」
@@ -3521,7 +3553,7 @@ function jobView() {
   const etaText = checking
     ? ' · 正在回译自检，剩余时间取决于接口响应'
     : (cur >= 0.9 ? ' · 收尾中' : (eta ? ` · 预计还要 ${fmtDur(eta)}` : ''));
-  const running = !(failed || cancelled || queued);
+  const running = !(failed || cancelled || queued || paused);
 
   main().innerHTML = `
     <div class="page" style="max-width:760px;padding-top:52px">
@@ -3531,7 +3563,7 @@ function jobView() {
         <div style="height:24px"></div>
         <div class="bar"><i style="width:${prog}%"></i></div>
         <div class="flex" style="margin-top:10px">
-          <span class="flex" style="gap:8px">${(failed || cancelled) ? '' : '<span class="spin"></span>'}
+          <span class="flex" style="gap:8px">${(failed || cancelled || paused) ? '' : '<span class="spin"></span>'}
             <span style="font-size:13px">${esc(p.message || p.stage || '处理中')}</span></span>
           <span class="grow"></span>
           <span class="mono muted" style="font-size:12px">${prog}%</span>
@@ -3553,7 +3585,10 @@ function jobView() {
         <div class="flex" style="margin-top:22px">
           ${(failed || cancelled)
             ? '<button class="btn primary" id="btnRetry">重试</button><button class="btn" id="btnRetryOpts">改设置后重试</button>'
-            : '<button class="btn" id="btnCancel">取消</button>'}
+            : (paused
+              ? '<button class="btn primary" id="btnResume">继续</button>'
+              : '<button class="btn" id="btnPause">暂停</button>')
+              + '<button class="btn" id="btnCancel">取消</button>'}
           <button class="btn" id="btnBack">${(failed || cancelled)
             ? ((d.segments || []).length ? '返回审核页' : '返回首页')
             : '返回首页'}</button>
@@ -3602,6 +3637,24 @@ function jobView() {
       toast('已取消');
       await loadProjects();
       await openVideoIntro(p.id);
+    };
+  }
+  if ($('#btnPause')) {
+    $('#btnPause').onclick = async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/pause`, { method: 'POST', body: '{}' });
+        toast(r.message || '已请求暂停', 3000);
+        await openProject(p.id);
+      } catch (e) { toast(e.message, 5000); }
+    };
+  }
+  if ($('#btnResume')) {
+    $('#btnResume').onclick = async () => {
+      try {
+        const r = await api(`/api/projects/${p.id}/resume`, { method: 'POST', body: '{}' });
+        toast(r.message || '已继续', 3000);
+        await openProject(p.id);
+      } catch (e) { toast(e.message, 5000); }
     };
   }
 }
@@ -3913,7 +3966,7 @@ function isFlagged(s) {
 }
 
 function isBusyStatus(st) {
-  return ['running', 'queued', 'translating', 'rendering'].includes(String(st || ''));
+  return ['running', 'queued', 'translating', 'rendering', 'paused', 'pausing'].includes(String(st || ''));
 }
 
 function subModeText(p) {
